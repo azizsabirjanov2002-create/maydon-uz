@@ -2,6 +2,7 @@
   "name": "maydon-web",
   "version": "0.1.0",
   "description": "Web app for the Maydon booking engine: players, venue owners and moderators.",
+  "license": "MIT",
   "private": true,
   "engines": {
     "node": ">=20.9"

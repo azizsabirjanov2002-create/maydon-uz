@@ -117,7 +117,7 @@ Ideas, bug reports and translations are welcome, see [CONTRIBUTING.md](CONTRIBUT
 
 ## Licence
 
-The licence is being chosen. Until a `LICENSE` file appears here, the author keeps all rights.
+[MIT](LICENSE). Use it, change it and build on it, also commercially, as long as you keep the copyright notice. The libraries listed below keep their own licences.
 
 ## Credits
 

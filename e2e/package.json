@@ -2,6 +2,7 @@
   "name": "maydon-e2e",
   "version": "0.1.0",
   "description": "Browser tests that walk through Maydon as a player, a venue owner and a moderator.",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "scripts": {
