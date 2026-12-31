@@ -1,0 +1,12 @@
+# PostgreSQL for development. It listens on this computer only.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: maydon
+      POSTGRES_PASSWORD: maydon
+      POSTGRES_DB: maydon
+    ports: ['127.0.0.1:5432:5432']
+    volumes: ['db:/var/lib/postgresql/data']
+volumes:
+  db:

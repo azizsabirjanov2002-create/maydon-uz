@@ -1,0 +1,17 @@
+{
+  "name": "maydon-e2e",
+  "version": "0.1.0",
+  "description": "Browser tests that walk through Maydon as a player, a venue owner and a moderator.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^22.20.8",
+    "typescript": "^5.9.3"
+  }
+}

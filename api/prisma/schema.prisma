@@ -1,0 +1,262 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum VenueStatus {
+  DRAFT
+  SUBMITTED
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  NEEDS_REVISION
+}
+
+enum BookingStatus {
+  CONFIRMED
+  CANCELLED
+  COMPLETED
+  NO_SHOW
+}
+
+enum ActorRole {
+  USER
+  OWNER
+  ADMIN
+  SYSTEM
+}
+
+/// How long before the start a cancellation still counts as "in time".
+enum CancellationPolicy {
+  SOFT // 1 hour
+  STANDARD // 3 hours
+  STRICT // 24 hours
+}
+
+enum CoverageType {
+  GRASS
+  ARTIFICIAL
+  PARQUET
+  CONCRETE
+  SAND
+  OTHER
+}
+
+model SportCategory {
+  id        Int     @id @default(autoincrement())
+  slug      String  @unique @db.VarChar(50)
+  nameEn    String  @map("name_en") @db.VarChar(100)
+  nameRu    String  @map("name_ru") @db.VarChar(100)
+  nameUz    String  @map("name_uz") @db.VarChar(100)
+  isActive  Boolean @default(true) @map("is_active")
+  sortOrder Int     @default(0) @map("sort_order")
+  fields    Field[]
+
+  @@map("sport_categories")
+}
+
+model User {
+  id              Int                 @id @default(autoincrement())
+  fullName        String              @map("full_name") @db.VarChar(200)
+  phone           String              @unique @db.VarChar(20)
+  passwordHash    String              @map("password_hash") @db.VarChar(255)
+  isPhoneVerified Boolean             @default(false) @map("is_phone_verified")
+  isActive        Boolean             @default(true) @map("is_active")
+  createdAt       DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  bookings        Booking[]
+  phoneCodes      PhoneVerification[]
+
+  @@map("users")
+}
+
+/// One row per code sent. Only a keyed hash of the code is stored.
+model PhoneVerification {
+  id        Int       @id @default(autoincrement())
+  userId    Int       @map("user_id")
+  codeHash  String    @map("code_hash") @db.VarChar(64)
+  attempts  Int       @default(0)
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@map("phone_verifications")
+}
+
+model Owner {
+  id                 Int                 @id @default(autoincrement())
+  fullName           String              @map("full_name") @db.VarChar(200)
+  phone              String              @unique @db.VarChar(20)
+  passwordHash       String              @map("password_hash") @db.VarChar(255)
+  isActive           Boolean             @default(true) @map("is_active")
+  createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  venues             Venue[]
+  moderationRequests ModerationRequest[]
+
+  @@map("owners")
+}
+
+/// Admins cannot register through the API. The first one is created by the seed.
+model Admin {
+  id                 Int                 @id @default(autoincrement())
+  phone              String              @unique @db.VarChar(20)
+  passwordHash       String              @map("password_hash") @db.VarChar(255)
+  isActive           Boolean             @default(true) @map("is_active")
+  createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  moderationRequests ModerationRequest[]
+
+  @@map("admins")
+}
+
+/// A sports complex. One venue has many fields.
+model Venue {
+  id                 Int                 @id @default(autoincrement())
+  ownerId            Int                 @map("owner_id")
+  name               String              @db.VarChar(300)
+  description        String?
+  address            String              @db.VarChar(500)
+  city               String              @db.VarChar(100)
+  district           String?             @db.VarChar(100)
+  lat                Float
+  lng                Float
+  photos             String[]
+  status             VenueStatus         @default(DRAFT)
+  moderationNote     String?             @map("moderation_note")
+  /// Visible in search. Only an approved venue can be active.
+  isActive           Boolean             @default(false) @map("is_active")
+  createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+  owner              Owner               @relation(fields: [ownerId], references: [id])
+  fields             Field[]
+  moderationRequests ModerationRequest[]
+
+  @@index([ownerId])
+  @@index([status, isActive])
+  @@index([lat, lng])
+  @@map("venues")
+}
+
+/// A bookable pitch or court inside a venue.
+model Field {
+  id                 Int                @id @default(autoincrement())
+  venueId            Int                @map("venue_id")
+  sportCategoryId    Int                @map("sport_category_id")
+  name               String             @db.VarChar(200)
+  /// Whole units of your currency
+  pricePerHour       Int                @map("price_per_hour")
+  /// Minutes kept free after every booking
+  bufferMinutes      Int                @default(15) @map("buffer_minutes")
+  maxBookingHours    Int                @default(3) @map("max_booking_hours")
+  bookingHorizonDays Int                @default(14) @map("booking_horizon_days")
+  cancellationPolicy CancellationPolicy @default(STANDARD) @map("cancellation_policy")
+  coverageType       CoverageType?      @map("coverage_type")
+  hasLighting        Boolean            @default(false) @map("has_lighting")
+  hasLockerRoom      Boolean            @default(false) @map("has_locker_room")
+  hasShower          Boolean            @default(false) @map("has_shower")
+  hasParking         Boolean            @default(false) @map("has_parking")
+  isActive           Boolean            @default(true) @map("is_active")
+  createdAt          DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+  venue              Venue              @relation(fields: [venueId], references: [id], onDelete: Cascade)
+  sportCategory      SportCategory      @relation(fields: [sportCategoryId], references: [id])
+  schedules          FieldSchedule[]
+  blackouts          BlackoutPeriod[]
+  bookings           Booking[]
+
+  @@index([venueId])
+  @@index([sportCategoryId, isActive])
+  @@map("fields")
+}
+
+/// Opening hours. dayOfWeek: 0 = Monday ... 6 = Sunday. Minutes since midnight.
+model FieldSchedule {
+  id          Int   @id @default(autoincrement())
+  fieldId     Int   @map("field_id")
+  dayOfWeek   Int   @map("day_of_week")
+  openMinute  Int   @map("open_minute")
+  closeMinute Int   @map("close_minute")
+  field       Field @relation(fields: [fieldId], references: [id], onDelete: Cascade)
+
+  @@unique([fieldId, dayOfWeek])
+  @@map("field_schedules")
+}
+
+/// Repairs, holidays and other closures. May span several days.
+model BlackoutPeriod {
+  id        Int      @id @default(autoincrement())
+  fieldId   Int      @map("field_id")
+  startAt   DateTime @map("start_at") @db.Timestamptz(3)
+  endAt     DateTime @map("end_at") @db.Timestamptz(3)
+  reason    String?  @db.VarChar(300)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  field     Field    @relation(fields: [fieldId], references: [id], onDelete: Cascade)
+
+  @@index([fieldId, startAt, endAt])
+  @@map("blackout_periods")
+}
+
+/// Overlaps are rejected by the no_overlapping_bookings exclusion constraint,
+/// which Prisma cannot express. See the first migration.
+model Booking {
+  id            Int           @id @default(autoincrement())
+  fieldId       Int           @map("field_id")
+  /// Null when the owner took the booking by phone or on the spot
+  userId        Int?          @map("user_id")
+  guestName     String?       @map("guest_name") @db.VarChar(200)
+  guestPhone    String?       @map("guest_phone") @db.VarChar(20)
+  date          DateTime      @db.Date
+  startMinute   Int           @map("start_minute")
+  endMinute     Int           @map("end_minute")
+  /// Copied from the field, so later changes do not move old bookings
+  bufferMinutes Int           @map("buffer_minutes")
+  totalAmount   Int           @map("total_amount")
+  status        BookingStatus @default(CONFIRMED)
+  cancelledBy   ActorRole?    @map("cancelled_by")
+  notes         String?       @db.VarChar(500)
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+  field         Field         @relation(fields: [fieldId], references: [id])
+  user          User?         @relation(fields: [userId], references: [id])
+
+  @@index([fieldId, date])
+  @@index([userId, status])
+  @@index([status, date])
+  @@map("bookings")
+}
+
+model ModerationRequest {
+  id          Int         @id @default(autoincrement())
+  venueId     Int         @map("venue_id")
+  submittedBy Int         @map("submitted_by")
+  reviewedBy  Int?        @map("reviewed_by")
+  status      VenueStatus @default(SUBMITTED)
+  adminNote   String?     @map("admin_note")
+  submittedAt DateTime    @default(now()) @map("submitted_at") @db.Timestamptz(3)
+  reviewedAt  DateTime?   @map("reviewed_at") @db.Timestamptz(3)
+  venue       Venue       @relation(fields: [venueId], references: [id], onDelete: Cascade)
+  owner       Owner       @relation(fields: [submittedBy], references: [id])
+  admin       Admin?      @relation(fields: [reviewedBy], references: [id])
+
+  @@index([status])
+  @@index([venueId])
+  @@map("moderation_requests")
+}
+
+model AuditLog {
+  id         Int       @id @default(autoincrement())
+  entityType String    @map("entity_type") @db.VarChar(50)
+  entityId   Int       @map("entity_id")
+  action     String    @db.VarChar(50)
+  actorRole  ActorRole @map("actor_role")
+  actorId    Int?      @map("actor_id")
+  details    Json?
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}
