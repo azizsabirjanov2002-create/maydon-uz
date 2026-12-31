@@ -10,6 +10,9 @@ import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { completePastBookings } from '../src/modules/bookings.js';
+import { sendRefunds } from '../src/modules/payments.js';
+import { sendReminders } from '../src/modules/reminders.js';
+import { TestPaymentProvider } from '../src/shared/payments.js';
 import { WebhookSmsProvider } from '../src/shared/sms.js';
 import { addDays, toDbDate, toLocal } from '../src/shared/time.js';
 
@@ -31,13 +34,19 @@ async function onServer(sql: string) {
   }
 }
 
-const config = loadConfig({
+const env = {
   NODE_ENV: 'test',
   DATABASE_URL: url,
   JWT_SECRET: 'test-secret-test-secret-test-secret',
   TIMEZONE: 'Asia/Tashkent',
+  CURRENCY: 'UZS',
+  CURRENCY_DECIMALS: '0',
+  COUNTRY: 'UZ',
+  LANGUAGES: 'uz,ru,en',
+  MAP_CENTER: '39.65,66.97',
   AUTH_RATE_LIMIT_PER_MINUTE: '1000',
-});
+};
+const config = loadConfig(env);
 const texts: { to: string; text: string }[] = [];
 let smsDown = false;
 const sms = {
@@ -55,8 +64,8 @@ let phoneCounter = 0;
 const newPhone = () => `+99890${String(++phoneCounter).padStart(7, '0')}`;
 
 type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
-async function call(method: Method, path: string, body?: object, token?: string) {
-  const res = await app.inject({
+async function call(method: Method, path: string, body?: object, token?: string, on = app) {
+  const res = await on.inject({
     method,
     url: `/api/v1${path}`,
     payload: body,
@@ -107,7 +116,7 @@ before(async () => {
   await onServer(`CREATE DATABASE ${databaseName}`);
   execFileSync('npx', ['prisma', 'migrate', 'deploy'], { env: { ...process.env, DATABASE_URL: url }, stdio: 'pipe' });
   app = await buildApp(config, { sms });
-  sportId = (await app.prisma.sportCategory.create({ data: { slug: 'football', nameEn: 'Football', nameRu: 'Футбол', nameUz: 'Futbol' } })).id;
+  sportId = (await app.prisma.sportCategory.create({ data: { slug: 'football', names: { en: 'Football', ru: 'Футбол' } } })).id;
   const adminPhone = newPhone();
   await app.prisma.admin.create({ data: { phone: adminPhone, passwordHash: await bcrypt.hash(PASSWORD, 4) } });
   admin = (await call('POST', '/auth/admin/login', { phone: adminPhone, password: PASSWORD })).body.accessToken;
@@ -380,4 +389,215 @@ test('too many login attempts are slowed down', async () => {
   } finally {
     await strict.close();
   }
+});
+
+test('the web app learns about the installation, and cities come from the venues', async () => {
+  const { body } = await call('GET', '/config');
+  assert.deepEqual(body, {
+    siteName: 'Maydon',
+    timeZone: 'Asia/Tashkent',
+    currency: 'UZS',
+    currencyDecimals: 0,
+    callingCode: '+998',
+    languages: ['uz', 'ru', 'en'],
+    mapCenter: { lat: 39.65, lng: 66.97 },
+    payment: null,
+  });
+  const second = await call('POST', '/owner/venues', { ...venueBody, city: ' samarkand ', lat: 39.67, lng: 66.99 }, owner);
+  assert.equal(second.status, 201);
+  const { places } = (await call('GET', '/places')).body;
+  assert.deepEqual(places.map((p: { name: string }) => p.name), ['Samarkand'], 'drafts do not count');
+});
+
+test('a local phone number signs in to the same account', async () => {
+  const user = await newUser();
+  const local = user.phone.replace('+998', '');
+  assert.equal((await call('POST', '/auth/login', { phone: local, password: PASSWORD })).body.id, user.id);
+  assert.equal((await call('POST', '/auth/register', { fullName: 'Twin', phone: local, password: PASSWORD })).status, 409);
+});
+
+test('messages come in the language of the player', async () => {
+  const res = await call('POST', '/auth/register', { fullName: 'Test', phone: newPhone(), password: PASSWORD, language: 'ru' });
+  await call('POST', '/auth/phone/send-code', {}, res.body.accessToken);
+  assert.match(texts.at(-1)!.text, /ваш код/);
+  assert.equal((await call('PATCH', '/auth/me', { language: 'fr' }, res.body.accessToken)).status, 422);
+  assert.equal((await call('PATCH', '/auth/me', { language: 'en' }, res.body.accessToken)).status, 200);
+});
+
+test('evening prices: shown with the slot, charged with the booking, sorted by in search', async () => {
+  const id = await newField({ pricePerHour: 100_000 });
+  const rules = [{ days: [0, 1, 2, 3, 4, 5, 6], from: '18:00', to: '22:00', pricePerHour: 150_000 }];
+  assert.equal((await call('PUT', `/owner/fields/${id}/prices`, { rules }, owner)).status, 200);
+  assert.equal((await call('PUT', `/owner/fields/${id}/prices`, { rules }, await newOwner())).status, 404);
+  const { slots } = (await call('GET', `/fields/${id}/slots?date=${day(1)}`)).body;
+  const priceAt = (t: string) => slots.find((s: { startTime: string }) => s.startTime === t).price;
+  assert.deepEqual(['17:00', '17:30', '18:00'].map(priceAt), [100_000, 125_000, 150_000]);
+  const user = await newUser();
+  const made = await call('POST', '/bookings', booking({ fieldId: id, startTime: '17:30' }), user.token);
+  assert.equal(made.body.booking.totalAmount, 125_000);
+  const venue = (await call('GET', `/venues/${venueId}`)).body.venue;
+  assert.deepEqual(venue.fields.find((f: { id: number }) => f.id === id).priceRules, rules);
+});
+
+test('weekly series: names the taken weeks, can skip them, cancels the rest at once', async () => {
+  const id = await newField({ bookingHorizonDays: 7 });
+  const player = await newUser();
+  assert.equal((await call('POST', '/bookings', booking({ fieldId: id, date: day(7) }), player.token)).status, 201);
+  await call('POST', `/owner/fields/${id}/blackouts`, { startAt: `${day(14)}T00:00:00+05:00`, endAt: `${day(15)}T00:00:00+05:00` }, owner);
+
+  const series = { fieldId: id, date: day(7 * 4), startTime: '10:00', durationMinutes: 60, guestName: 'Team', weeks: 3 };
+  const clean = await call('POST', '/owner/bookings', { ...series, startTime: '12:00' }, owner);
+  assert.equal(clean.status, 201, 'an owner may plan past the horizon of players');
+  assert.deepEqual(clean.body.created, [day(28), day(35), day(42)]);
+
+  const early = { ...series, date: day(7), weeks: 4 };
+  const refused = await call('POST', '/owner/bookings', early, owner);
+  assert.equal(refused.body.error, 'SERIES_CONFLICT');
+  assert.deepEqual(refused.body.details.dates, [day(7), day(14)]);
+  assert.equal(await app.prisma.booking.count({ where: { fieldId: id, guestName: 'Team' } }), 3, 'all or nothing');
+
+  const partly = await call('POST', '/owner/bookings', { ...early, skipTaken: true }, owner);
+  assert.deepEqual([partly.body.created, partly.body.skipped], [[day(21), day(28)], [day(7), day(14)]]);
+
+  const rows = await app.prisma.booking.findMany({ where: { seriesId: clean.body.booking.seriesId }, orderBy: { date: 'asc' } });
+  const cancel = await call('POST', `/bookings/${rows[1]!.id}/cancel`, { following: true }, owner);
+  assert.equal(cancel.body.cancelledCount, 2);
+  assert.equal((await app.prisma.booking.findUnique({ where: { id: rows[0]!.id } }))!.status, 'CONFIRMED');
+});
+
+test('reminders: once, in time, in the right language, and again after a failure', async () => {
+  const soon = loadConfig({ ...env, REMINDER_HOURS: '48' });
+  const id = await newField();
+  const user = await newUser();
+  await app.prisma.user.update({ where: { id: user.id }, data: { language: 'en' } });
+  const add = (n: number, createdDaysAgo: number, over: object = {}) =>
+    app.prisma.booking.create({
+      data: {
+        fieldId: id, userId: user.id, date: toDbDate(day(n)), startMinute: 600, endMinute: 660, bufferMinutes: 0, totalAmount: 0,
+        createdAt: new Date(Date.now() - createdDaysAgo * 86_400_000), ...over,
+      },
+    });
+  await add(1, 5);
+  await add(5, 5); // too far ahead
+  await add(1, 0, { startMinute: 720, endMinute: 780 }); // booked a moment ago
+  await add(1, 5, { startMinute: 840, endMinute: 900, userId: null, guestName: 'Guest', guestPhone: newPhone() });
+  const mine = () => texts.filter((m) => m.to === user.phone);
+  const run = () => sendReminders(app.prisma, soon, sms, app.log);
+
+  assert.equal(await sendReminders(app.prisma, config, sms, app.log), 0, 'off unless switched on');
+  smsDown = true;
+  await run();
+  smsDown = false;
+  assert.equal(mine().length, 0);
+  await Promise.all([run(), run()]);
+  await run();
+  assert.deepEqual(mine().map((m) => m.text), ['Your game is tomorrow at 10:00: Test Arena, Pitch.']);
+});
+
+test('online payment: deposit, hold, confirmation, refunds, and no way to fake it', async (t) => {
+  const provider = new TestPaymentProvider('http://web', 'secret');
+  const paid = loadConfig({ ...env, PAYMENTS: 'test', DEPOSIT_PERCENT: '30', MAX_ACTIVE_BOOKINGS_PER_USER: '50' });
+  const shop = await buildApp(paid, { sms, payments: provider });
+  t.after(() => shop.close());
+  const id = await newField({ pricePerHour: 100_001 });
+  const user = await newUser();
+  const book = (startTime: string, over: object = {}) =>
+    call('POST', '/bookings', booking({ fieldId: id, startTime, payOnline: true, ...over }), user.token, shop);
+  /** Presses a button on the page of the test provider. */
+  const press = async (url: string, button: 'paid' | 'failed') => {
+    const message = new URL(url).searchParams.get(button)!;
+    return (await call('POST', '/payments/webhook', { message }, undefined, shop)).status;
+  };
+  const stateOf = async (bookingId: number) =>
+    (await call('GET', `/bookings/${bookingId}`, undefined, user.token, shop)).body.booking;
+  const reference = (url: string) => JSON.parse(new URL(url).searchParams.get('paid')!.split(/\.(.*)/s)[1]!).reference;
+
+  // Without asking for it, a booking is paid at the venue
+  const onSite = await book('08:00', { payOnline: false });
+  assert.deepEqual([onSite.body.booking.status, onSite.body.payment], ['CONFIRMED', null]);
+
+  const a = await book('10:00');
+  assert.equal(a.body.booking.status, 'AWAITING_PAYMENT');
+  assert.equal(a.body.payment.amount, 30_001, '30 percent, rounded up');
+  assert.equal((await call('POST', '/bookings', booking({ fieldId: id }), (await newUser()).token)).body.error, 'SLOT_TAKEN');
+  const again = await call('POST', `/bookings/${a.body.booking.id}/pay`, {}, user.token, shop);
+  assert.equal(again.body.payment.url, a.body.payment.url, 'the same payment, not a second one');
+
+  const forged = new URL(a.body.payment.url).searchParams.get('failed')!.replace('FAILED', 'PAID');
+  assert.equal((await call('POST', '/payments/webhook', { message: forged }, undefined, shop)).status, 400);
+  assert.equal((await call('POST', '/payments/webhook', { message: 'nonsense' }, undefined, shop)).status, 400);
+  assert.equal((await stateOf(a.body.booking.id)).status, 'AWAITING_PAYMENT');
+
+  assert.equal(await press(a.body.payment.url, 'paid'), 204);
+  assert.equal(await press(a.body.payment.url, 'paid'), 204, 'a repeated notification changes nothing');
+  const confirmed = await stateOf(a.body.booking.id);
+  assert.deepEqual([confirmed.status, confirmed.paidAmount, confirmed.expiresAt], ['CONFIRMED', 30_001, null]);
+
+  // Cancelled in time: the money goes back once
+  await call('POST', `/bookings/${a.body.booking.id}/cancel`, {}, user.token, shop);
+  assert.deepEqual(provider.refunded, [reference(a.body.payment.url)]);
+  assert.equal((await stateOf(a.body.booking.id)).refundedAmount, 30_001);
+
+  // Not paid in time: the slot is free again, and a late payment is returned
+  const b = await book('12:00');
+  await app.prisma.booking.update({ where: { id: b.body.booking.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+  const free = (await call('GET', `/fields/${id}/slots?date=${day(1)}`)).body.slots.map((s: { startTime: string }) => s.startTime);
+  assert.ok(free.includes('12:00'), 'free even before the sweep');
+  const c = await book('12:00', { payOnline: false });
+  assert.equal(c.status, 201);
+  assert.equal(await press(b.body.payment.url, 'paid'), 204);
+  assert.equal((await stateOf(b.body.booking.id)).status, 'CANCELLED');
+  assert.equal(provider.refunded.at(-1), reference(b.body.payment.url));
+
+  // Declined, then paid with another card
+  const d = await book('14:00');
+  assert.equal(await press(d.body.payment.url, 'failed'), 204);
+  const retry = await call('POST', `/bookings/${d.body.booking.id}/pay`, {}, user.token, shop);
+  assert.notEqual(retry.body.payment.url, d.body.payment.url);
+  assert.equal(await press(retry.body.payment.url, 'paid'), 204);
+  assert.equal((await stateOf(d.body.booking.id)).status, 'CONFIRMED');
+
+  // Cancelled too late: the player loses the deposit. When the venue cancels, nobody loses anything
+  await app.prisma.field.update({ where: { id }, data: { cancellationPolicy: 'STRICT' } });
+  const near = toLocal(new Date(Date.now() + 5 * 3_600_000), config.TIMEZONE);
+  await app.prisma.booking.update({
+    where: { id: d.body.booking.id },
+    data: { date: toDbDate(near.date), startMinute: near.minutes, endMinute: near.minutes + 1 },
+  });
+  const before = provider.refunded.length;
+  const late = await call('POST', `/bookings/${d.body.booking.id}/cancel`, {}, user.token, shop);
+  assert.equal(late.body.isLate, true);
+  assert.equal(provider.refunded.length, before);
+  const e = await book('16:00');
+  await press(e.body.payment.url, 'paid');
+  await call('POST', `/bookings/${e.body.booking.id}/cancel`, {}, owner, shop);
+  assert.equal(provider.refunded.length, before + 1);
+
+  // A refund that fails is not forgotten
+  const f = await book('18:00');
+  await press(f.body.payment.url, 'paid');
+  const refund = provider.refund.bind(provider);
+  provider.refund = async () => { throw new Error('provider down'); };
+  assert.equal((await call('POST', `/bookings/${f.body.booking.id}/cancel`, {}, user.token, shop)).status, 200);
+  provider.refund = refund;
+  assert.deepEqual(await Promise.all([1, 2].map(() => sendRefunds(app.prisma, provider, app.log))).then((n) => n.sort()), [0, 1]);
+
+  // The provider does not answer: no booking is left behind
+  provider.createCheckout = async () => { throw new Error('provider down'); };
+  assert.equal((await book('20:00')).body.error, 'PAYMENT_UNAVAILABLE');
+  assert.equal((await book('20:00', { payOnline: false })).status, 201);
+  // Where payment is off, nobody can ask for it
+  assert.equal((await call('POST', '/bookings', booking({ fieldId: id, startTime: '21:00', payOnline: true }), user.token)).status, 400);
+});
+
+test('another country: cents, summer time and no country code', async (t) => {
+  const berlin = loadConfig({ ...env, TIMEZONE: 'Europe/Berlin', CURRENCY: 'EUR', CURRENCY_DECIMALS: '', COUNTRY: '', LANGUAGES: 'en', PAYMENTS: 'test', PAYMENT_REQUIRED: 'true', DEPOSIT_PERCENT: '50' });
+  const shop = await buildApp(berlin, { sms });
+  t.after(() => shop.close());
+  const { body } = await call('GET', '/config', undefined, undefined, shop);
+  assert.deepEqual([body.currency, body.currencyDecimals, body.callingCode, body.payment.required], ['EUR', 2, null, true]);
+  const id = await newField({ pricePerHour: 2_550 });
+  const user = await newUser();
+  const made = await call('POST', '/bookings', booking({ fieldId: id, durationMinutes: 90, date: day(2) }), user.token, shop);
+  assert.deepEqual([made.body.booking.totalAmount, made.body.payment.amount], [3_825, 1_913], 'payment is a must here');
 });

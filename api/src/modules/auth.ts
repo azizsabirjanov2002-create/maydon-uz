@@ -5,19 +5,14 @@ import { z } from 'zod';
 import type { AppContext } from '../app.js';
 import { type Role, type TokenPayload, requireRole, signTokens } from '../shared/auth.js';
 import { Errors } from '../shared/errors.js';
-import { Password, Phone } from '../shared/validation.js';
+import { messagesIn } from '../shared/messages.js';
+import { Password, phone as phoneIn } from '../shared/validation.js';
 
 const CODE_TTL_MS = 5 * 60_000;
 const CODE_COOLDOWN_MS = 60_000;
 const CODE_MAX_ATTEMPTS = 5;
 const CODES_PER_DAY = 5;
 
-const RegisterBody = z.object({
-  fullName: z.string().trim().min(2).max(200),
-  phone: Phone,
-  password: Password,
-});
-const LoginBody = z.object({ phone: z.string().max(20), password: z.string().max(200) });
 const RefreshBody = z.object({ refreshToken: z.string() });
 const VerifyBody = z.object({ code: z.string().regex(/^\d{6}$/, 'must be 6 digits') });
 
@@ -26,6 +21,11 @@ const DUMMY_HASH = bcrypt.hashSync('no such account', 12);
 
 export async function authRoutes(app: FastifyInstance, { config, sms }: AppContext) {
   const { prisma } = app;
+  const Phone = phoneIn(config.COUNTRY);
+  const Language = z.enum(config.LANGUAGES as [string, ...string[]]);
+  const RegisterBody = z.object({ fullName: z.string().trim().min(2).max(200), phone: Phone, password: Password });
+  const UserBody = RegisterBody.extend({ language: Language.optional() });
+  const LoginBody = z.object({ phone: Phone, password: z.string().max(200) });
   const limited = {
     config: { rateLimit: { max: config.AUTH_RATE_LIMIT_PER_MINUTE, timeWindow: '1 minute' } },
   };
@@ -49,7 +49,7 @@ export async function authRoutes(app: FastifyInstance, { config, sms }: AppConte
   }
 
   app.post('/register', limited, async (req, reply) => {
-    const { password, ...data } = RegisterBody.parse(req.body);
+    const { password, ...data } = UserBody.parse(req.body);
     if (await prisma.user.findUnique({ where: { phone: data.phone } })) {
       throw Errors.conflict('Phone number already registered');
     }
@@ -100,14 +100,21 @@ export async function authRoutes(app: FastifyInstance, { config, sms }: AppConte
     };
   });
 
+  /** The language of the messages this player gets. */
+  app.patch('/me', { preHandler: requireRole('USER') }, async (req) => {
+    const { language } = z.object({ language: Language }).parse(req.body);
+    await prisma.user.update({ where: { id: req.user.sub }, data: { language } });
+    return { language };
+  });
+
   app.post('/phone/send-code', { ...limited, preHandler: requireRole('USER') }, async (req) => {
     const userId = req.user.sub;
     const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
 
     const issued = await prisma.$transaction(async (tx) => {
       // The row lock makes parallel requests take turns, so limits hold.
-      const [user] = await tx.$queryRaw<{ phone: string; is_phone_verified: boolean }[]>`
-        SELECT phone, is_phone_verified FROM users WHERE id = ${userId} FOR UPDATE`;
+      const [user] = await tx.$queryRaw<{ phone: string; language: string | null; is_phone_verified: boolean }[]>`
+        SELECT phone, language, is_phone_verified FROM users WHERE id = ${userId} FOR UPDATE`;
       if (!user) throw Errors.unauthorized();
       if (user.is_phone_verified) throw Errors.conflict('Phone is already confirmed');
 
@@ -122,11 +129,11 @@ export async function authRoutes(app: FastifyInstance, { config, sms }: AppConte
       const row = await tx.phoneVerification.create({
         data: { userId, codeHash: hashCode(userId, code), expiresAt: new Date(now + CODE_TTL_MS) },
       });
-      return { phone: user.phone, rowId: row.id };
+      return { phone: user.phone, language: user.language ?? config.LANGUAGES[0], rowId: row.id };
     });
 
     try {
-      await sms.send({ to: issued.phone, text: `${code} is your confirmation code. Do not share it.` });
+      await sms.send({ to: issued.phone, text: messagesIn(issued.language).code(code) });
     } catch (err) {
       req.log.error({ err }, 'confirmation code was not sent');
       await prisma.phoneVerification.delete({ where: { id: issued.rowId } });

@@ -7,6 +7,7 @@ import { Problem, Segmented, TextInput } from '@/components/ui';
 import { type ApiError, api, setSession } from '@/lib/api';
 import { useLang } from '@/lib/i18n';
 import { safeNext } from '@/lib/nav';
+import { settings } from '@/lib/settings';
 import type { Role } from '@/lib/types';
 
 const HOME: Record<Role, string> = { USER: '/', OWNER: '/owner', ADMIN: '/admin' };
@@ -21,7 +22,9 @@ export default function Page() {
 }
 
 function Login() {
-  const { t, error: text } = useLang();
+  const { t, lang, fill, error: text } = useLang();
+  const { callingCode } = settings();
+  const phoneHint = callingCode ? fill(t.phoneHintLocal, { code: callingCode }) : t.phoneHint;
   const router = useRouter();
   const params = useSearchParams();
   const { mutate } = useMe();
@@ -35,14 +38,14 @@ function Login() {
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
-    const phone = `+${String(form.get('phone')).replace(/\D/g, '')}`;
+    const phone = String(form.get('phone')).trim();
     setBusy(true);
     setProblem(undefined);
     try {
       const session = await api<{ role: Role; accessToken: string; refreshToken: string }>(
         `/auth${PATH[role]}/${creating ? 'register' : 'login'}`,
         'POST',
-        { phone, password: form.get('password'), ...(creating ? { fullName: form.get('fullName') } : {}) },
+        { phone, password: form.get('password'), ...(creating && { fullName: form.get('fullName'), ...(role === 'USER' && { language: lang }) }) },
       );
       setSession(session);
       await mutate();
@@ -83,9 +86,9 @@ function Login() {
           autoComplete="tel"
           inputMode="tel"
           required
-          defaultValue="+998 "
-          hint={t.phoneHint}
-          error={wrong('phone', t.phoneHint)}
+          defaultValue={callingCode ? `${callingCode} ` : '+'}
+          hint={phoneHint}
+          error={wrong('phone', phoneHint)}
         />
         <TextInput
           label={t.password}

@@ -12,8 +12,8 @@ import { Labelled, Problem, Skeleton, TextInput } from '@/components/ui';
 import { VenueStatus } from '@/components/venue-status';
 import { type ApiError, api } from '@/lib/api';
 import { useLang } from '@/lib/i18n';
-import { PLACES } from '@/lib/places';
-import type { Coverage, DayHours, Field, OwnerVenue, Policy, Sport, Venue } from '@/lib/types';
+import { settings } from '@/lib/settings';
+import type { Coverage, DayHours, Field, OwnerVenue, Place, Policy, PriceRule, Sport, Venue } from '@/lib/types';
 
 const VenueMap = dynamic(() => import('@/components/map'), { ssr: false });
 const COVERAGE: Coverage[] = ['ARTIFICIAL', 'GRASS', 'PARQUET', 'CONCRETE', 'SAND', 'OTHER'];
@@ -118,9 +118,10 @@ function EditVenue() {
 }
 
 function VenueForm({ venue, onSaved }: { venue?: EditedVenue; onSaved: (id: number) => void }) {
-  const { t, lang, error: text } = useLang();
-  const [point, setPoint] = useState({ lat: venue?.lat ?? PLACES[0].lat, lng: venue?.lng ?? PLACES[0].lng });
-  const [city, setCity] = useState(venue?.city ?? PLACES[0][lang]);
+  const { t, error: text } = useLang();
+  const [point, setPoint] = useState(venue ? { lat: venue.lat, lng: venue.lng } : settings().mapCenter);
+  const [city, setCity] = useState(venue?.city ?? '');
+  const places = useSWR<{ places: Place[] }>('/places').data?.places ?? [];
   const [state, setState] = useState<'idle' | 'busy' | 'saved'>('idle');
   const [problem, setProblem] = useState<ApiError>();
   const [start] = useState(point);
@@ -166,7 +167,7 @@ function VenueForm({ venue, onSaved }: { venue?: EditedVenue; onSaved: (id: numb
                 value={city}
                 onChange={(e) => {
                   setCity(e.target.value);
-                  const place = PLACES.find((p) => p[lang] === e.target.value);
+                  const place = places.find((p) => p.name === e.target.value);
                   if (place && !venue) {
                     setPoint({ lat: place.lat, lng: place.lng });
                     setCenter(place);
@@ -174,8 +175,8 @@ function VenueForm({ venue, onSaved }: { venue?: EditedVenue; onSaved: (id: numb
                 }}
               />
               <datalist id="cities">
-                {PLACES.map((p) => (
-                  <option key={p.id} value={p[lang]} />
+                {places.map((p) => (
+                  <option key={p.name} value={p.name} />
                 ))}
               </datalist>
             </>
@@ -232,6 +233,9 @@ function FieldEditor({
       field ? (field.schedule.find((s) => s.dayOfWeek === d) ?? null) : { dayOfWeek: d, openTime: '08:00', closeTime: '23:00' },
     ),
   );
+  const [rules, setRules] = useState<PriceRule[]>(field?.priceRules ?? []);
+  /** Smallest units in one whole: 100 cents in a euro */
+  const unit = 10 ** settings().currencyDecimals;
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<ApiError>();
   // If the hours fail to save after the field was created, a retry must not create it twice.
@@ -246,7 +250,7 @@ function FieldEditor({
     const body = {
       name: String(form.get('name')).trim(),
       sportCategoryId: n('sport'),
-      pricePerHour: n('price'),
+      pricePerHour: Math.round(n('price') * unit),
       bufferMinutes: n('buffer'),
       maxBookingHours: n('maxHours'),
       bookingHorizonDays: n('horizon'),
@@ -268,6 +272,7 @@ function FieldEditor({
         setCreatedId(id);
       }
       await api(`/owner/fields/${id}/schedule`, 'PUT', { days: days.filter((d) => d !== null) });
+      await api(`/owner/fields/${id}/prices`, 'PUT', { rules });
       setOpen(false);
       onSaved();
     } catch (err) {
@@ -315,7 +320,7 @@ function FieldEditor({
             </select>
           )}
         </Labelled>
-        <TextInput label={`${t.price}, ${t.currency}`} name="price" type="number" inputMode="numeric" min={0} step={1} defaultValue={field?.pricePerHour} required />
+        <TextInput label={`${t.price}, ${settings().currency}`} name="price" type="number" inputMode="decimal" min={0} step={1 / unit} defaultValue={field && field.pricePerHour / unit} required />
         <Labelled label={t.surface}>
           {(a11y) => (
             <select {...a11y} name="coverage" className="control" defaultValue={field?.coverageType ?? 'ARTIFICIAL'}>
@@ -384,6 +389,8 @@ function FieldEditor({
         )}
       </fieldset>
 
+      <PriceRules rules={rules} onChange={setRules} unit={unit} />
+
       <div className="grid gap-4 border-t border-line pt-4 sm:grid-cols-2">
         <TextInput label={t.buffer} name="buffer" type="number" min={0} max={120} step={5} defaultValue={field?.bufferMinutes ?? 0} required />
         <TextInput label={t.maxHours} name="maxHours" type="number" min={1} max={24} defaultValue={field?.maxBookingHours ?? 3} required />
@@ -413,5 +420,76 @@ function FieldEditor({
         )}
       </div>
     </form>
+  );
+}
+
+function PriceRules({ rules, onChange, unit }: { rules: PriceRule[]; onChange: (rules: PriceRule[]) => void; unit: number }) {
+  const { t } = useLang();
+  const set = (i: number, next: Partial<PriceRule>) => onChange(rules.map((r, k) => (k === i ? { ...r, ...next } : r)));
+  return (
+    <fieldset className="border-t border-line pt-4">
+      <legend className="float-left font-bold">{t.prices}</legend>
+      <p className="clear-both text-sm text-muted">{t.pricesHint}</p>
+      <ul className="mt-3 space-y-3">
+        {rules.map((r, i) => (
+          <li key={i}>
+            <div role="group" aria-label={`${t.prices} ${i + 1}`} className="space-y-3 rounded-control bg-page p-3">
+              <div role="group" aria-label={t.daysLabel} className="flex flex-wrap gap-1.5">
+                {t.days.map((name, d) => (
+                  <button
+                    key={name}
+                    type="button"
+                    aria-pressed={r.days.includes(d)}
+                    // The last day stays: a price for no day means nothing
+                    disabled={r.days.length === 1 && r.days[0] === d}
+                    onClick={() =>
+                      set(i, { days: r.days.includes(d) ? r.days.filter((x) => x !== d) : [...r.days, d].sort((a, b) => a - b) })
+                    }
+                    className="min-h-10 min-w-10 rounded-control border border-line bg-white px-2 text-sm font-semibold aria-pressed:border-ink aria-pressed:bg-ink aria-pressed:text-white"
+                  >
+                    {name}
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-end gap-3">
+                {(['from', 'to'] as const).map((key) => (
+                  <Labelled key={key} label={key === 'from' ? t.fromTime : t.toTime}>
+                    {(a11y) => (
+                      <select {...a11y} className="control w-auto" value={r[key]} onChange={(e) => set(i, { [key]: e.target.value })}>
+                        {TIMES.filter((time) => (key === 'from' ? time < r.to : time > r.from)).map((time) => (
+                          <option key={time}>{time}</option>
+                        ))}
+                      </select>
+                    )}
+                  </Labelled>
+                ))}
+                <div className="min-w-32 flex-1">
+                  <TextInput
+                    label={`${t.price}, ${settings().currency}`}
+                    type="number"
+                    inputMode="decimal"
+                    min={0}
+                    step={1 / unit}
+                    required
+                    defaultValue={r.pricePerHour ? r.pricePerHour / unit : ''}
+                    onChange={(e) => set(i, { pricePerHour: Math.round(Number(e.target.value) * unit) })}
+                  />
+                </div>
+                <button type="button" onClick={() => onChange(rules.filter((_, k) => k !== i))} className="btn px-2 text-clay">
+                  {t.remove}
+                </button>
+              </div>
+            </div>
+          </li>
+        ))}
+      </ul>
+      <button
+        type="button"
+        onClick={() => onChange([...rules, { days: [0, 1, 2, 3, 4, 5, 6], from: '18:00', to: '23:00', pricePerHour: 0 }])}
+        className="mt-2 min-h-10 text-[15px] font-semibold underline underline-offset-4"
+      >
+        {t.addPrice}
+      </button>
+    </fieldset>
   );
 }

@@ -1,6 +1,13 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { loadConfig } from '../src/config.js';
+import { loadPaymentProvider } from '../src/shared/payments.js';
+import { messagesIn } from '../src/shared/messages.js';
+import { priceOf, PriceRulesBody } from '../src/shared/prices.js';
+import { phone } from '../src/shared/validation.js';
 import { blackoutOnDate, clashes, distanceKm, freeStarts, type SlotInput } from '../src/shared/slots.js';
 import { addDays, dayOfWeek, formatTime, isDate, minutesUntil, parseTime, toLocal } from '../src/shared/time.js';
 
@@ -71,11 +78,88 @@ test('distance: Samarkand to Tashkent is about 265 km', () => {
   assert.ok(km > 255 && km < 275, String(km));
 });
 
+const env = {
+  DATABASE_URL: 'postgresql://x',
+  JWT_SECRET: 'x'.repeat(32),
+  TIMEZONE: 'Europe/Berlin',
+  CURRENCY: 'eur',
+  MAP_CENTER: '52.52, 13.405',
+};
+
+test('settings: any country works, and nothing about the place is guessed', () => {
+  const berlin = loadConfig(env);
+  assert.deepEqual(berlin.MAP_CENTER, { lat: 52.52, lng: 13.405 });
+  assert.equal(berlin.CURRENCY, 'EUR');
+  assert.equal(berlin.CURRENCY_DECIMALS, 2);
+  assert.equal(berlin.COUNTRY, undefined);
+  assert.deepEqual(berlin.CORS_ORIGINS, [berlin.PUBLIC_URL]);
+  assert.equal(loadConfig({ ...env, CURRENCY: 'JPY' }).CURRENCY_DECIMALS, 0);
+  assert.equal(loadConfig({ ...env, CURRENCY: 'UZS', CURRENCY_DECIMALS: '0' }).CURRENCY_DECIMALS, 0);
+  assert.equal(loadConfig({ ...env, CURRENCY_DECIMALS: '', COUNTRY: '' }).CURRENCY_DECIMALS, 2, 'an empty line is no value');
+  assert.throws(() => loadConfig({ DATABASE_URL: 'x', JWT_SECRET: env.JWT_SECRET }), /TIMEZONE.*\n.*CURRENCY.*\n.*MAP_CENTER/);
+  assert.throws(() => loadConfig({ ...env, CURRENCY: 'ABC' }), /CURRENCY/);
+  assert.throws(() => loadConfig({ ...env, COUNTRY: 'XX' }), /COUNTRY/);
+  assert.throws(() => loadConfig({ ...env, MAP_CENTER: '52.52' }), /MAP_CENTER/);
+  assert.throws(() => loadConfig({ ...env, MAP_CENTER: '152,13' }), /MAP_CENTER/);
+});
+
 test('unsafe settings are refused', () => {
-  const env = { DATABASE_URL: 'postgresql://x', JWT_SECRET: 'x'.repeat(32) };
-  assert.equal(loadConfig(env).TIMEZONE, 'Asia/Tashkent');
   assert.throws(() => loadConfig({ ...env, JWT_SECRET: 'short' }), /JWT_SECRET/);
   assert.throws(() => loadConfig({ ...env, NODE_ENV: 'production' }), /SMS_PROVIDER/);
+  assert.throws(() => loadConfig({ ...env, NODE_ENV: 'production', PAYMENTS: 'test' }), /PAYMENTS/);
+  assert.throws(() => loadConfig({ ...env, PAYMENT_REQUIRED: 'true' }), /PAYMENT_REQUIRED/);
   assert.throws(() => loadConfig({ ...env, TIMEZONE: 'Mars/Olympus' }), /TIMEZONE/);
   assert.throws(() => loadConfig({ ...env, SMS_PROVIDER: 'webhook' }), /SMS_WEBHOOK_URL/);
+});
+
+test('phone numbers: one form for all, local ones where the country is known', () => {
+  assert.equal(phone().parse('+998 90 123-45-67'), '+998901234567');
+  assert.equal(phone('DE').parse('030 1234567'), '+49301234567');
+  assert.equal(phone('DE').parse('+998901234567'), '+998901234567', 'guests from abroad are welcome');
+  assert.equal(phone('UZ').parse('90 123 45 67'), '+998901234567');
+  assert.ok(!phone().safeParse('030 1234567').success);
+  assert.ok(!phone('DE').safeParse('12').success);
+  assert.ok(!phone('DE').safeParse('call me').success);
+});
+
+test('prices: special hours count by the half hour, the rest costs the usual price', () => {
+  const field = {
+    pricePerHour: 1000,
+    priceRules: [
+      { days: [0, 4], from: 1080, to: 1320, pricePerHour: 2000 },
+      { days: [5, 6], from: 0, to: 1440, pricePerHour: 1500 },
+    ],
+  };
+  assert.equal(priceOf(field, 0, 600, 60), 1000);
+  assert.equal(priceOf(field, 0, 1080, 90), 3000);
+  assert.equal(priceOf(field, 0, 1050, 60), 1500, 'half before, half after the change');
+  assert.equal(priceOf(field, 1, 1080, 60), 1000, 'another day');
+  assert.equal(priceOf(field, 6, 600, 120), 3000);
+  assert.equal(priceOf({ pricePerHour: 1001, priceRules: [] }, 0, 600, 90), 1502, 'rounded once, at the end');
+
+  const rule = { days: [0], from: '18:00', to: '22:00', pricePerHour: 1 };
+  assert.ok(PriceRulesBody.safeParse({ rules: [rule, { ...rule, days: [1] }] }).success);
+  assert.ok(!PriceRulesBody.safeParse({ rules: [rule, { ...rule, from: '21:00', to: '23:00' }] }).success);
+  assert.ok(!PriceRulesBody.safeParse({ rules: [{ ...rule, to: '17:00' }] }).success);
+});
+
+test('a payment provider can come from a file, and a wrong file is explained', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'maydon-'));
+  try {
+    const good = join(dir, 'good.mjs');
+    writeFileSync(good, "export default (config) => ({ name: 'mine-' + config.CURRENCY });");
+    assert.equal((await loadPaymentProvider(loadConfig({ ...env, PAYMENTS: good })))?.name, 'mine-EUR');
+    const bad = join(dir, 'bad.mjs');
+    writeFileSync(bad, 'export const nothing = 1;');
+    await assert.rejects(loadPaymentProvider(loadConfig({ ...env, PAYMENTS: bad })), /no default export/);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+  assert.equal(await loadPaymentProvider(loadConfig(env)), null);
+});
+
+test('messages fall back to English', () => {
+  assert.match(messagesIn('ru').code('123456'), /^123456: ваш код/);
+  assert.equal(messagesIn('fr').code('123456'), messagesIn('en').code('123456'));
+  assert.equal(messagesIn(null), messagesIn('en'));
 });

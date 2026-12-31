@@ -1,4 +1,5 @@
 import { toInstant, toMinutes } from './time';
+import { settings } from './settings';
 import type { Booking } from './types';
 
 const stamp = (d: Date) => d.toISOString().replace(/[-:]|\.\d{3}/g, '');
@@ -19,7 +20,7 @@ export function bookingToIcs(b: Booking): string {
     `LOCATION:${escape(b.venue.address)}`,
     'BEGIN:VALARM',
     'ACTION:DISPLAY',
-    'DESCRIPTION:Maydon',
+    `DESCRIPTION:${escape(settings().siteName)}`,
     'TRIGGER:-PT2H',
     'END:VALARM',
     'END:VEVENT',

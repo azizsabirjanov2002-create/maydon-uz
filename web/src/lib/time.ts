@@ -1,10 +1,10 @@
-export const TIMEZONE = process.env.NEXT_PUBLIC_TIMEZONE || 'Asia/Tashkent';
+import { settings } from './settings';
 
 /** What the clock at the venues shows now, whatever zone the visitor is in. */
 export function venueNow(at: Date = new Date()): { date: string; minutes: number } {
   const p = Object.fromEntries(
     new Intl.DateTimeFormat('en-CA', {
-      timeZone: TIMEZONE,
+      timeZone: settings().timeZone,
       hourCycle: 'h23',
       year: 'numeric',
       month: '2-digit',

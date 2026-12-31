@@ -50,6 +50,12 @@ jobs:
     env:
       DATABASE_URL: postgresql://maydon:maydon@localhost:5432/maydon
       SEED_DEMO: 'true'
+      DEMO_CITY: Samarkand
+      TIMEZONE: Asia/Tashkent
+      CURRENCY: UZS
+      CURRENCY_DECIMALS: '0'
+      COUNTRY: UZ
+      MAP_CENTER: 39.6547,66.9758
       ADMIN_PHONE: '+998900000099'
     steps:
       - uses: actions/checkout@v5
@@ -70,6 +76,8 @@ jobs:
         run: npm ci && npm run build && npm run db:migrate && npm run db:seed
       - name: Build the web app
         working-directory: web
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:3000/api/v1
         run: npm ci && npm run typecheck && npm run build
       - name: Walk through the app
         working-directory: e2e
@@ -81,3 +89,35 @@ jobs:
           path: |
             e2e/shots
             e2e/test-results
+
+  # What a newcomer does: copy .env.example, fill it in, start everything with one command.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - name: Start everything
+        run: |
+          cp .env.example .env
+          for name in JWT_SECRET POSTGRES_PASSWORD ADMIN_PASSWORD; do
+            sed -i "s/^$name=$/$name=$(openssl rand -hex 32)/" .env
+          done
+          sed -i "s/^ADMIN_PHONE=$/ADMIN_PHONE=+4915100000099/;s/^SITE_NAME=.*/SITE_NAME=Berlin Courts/" .env
+          docker compose up -d --build --quiet-pull
+          timeout 120 sh -c 'until curl -fs localhost:8080/api/v1/config; do sleep 2; done'
+      - name: Look at it in a browser
+        working-directory: e2e
+        env:
+          BASE_URL: http://localhost:8080
+        run: npm ci && npx playwright install --with-deps chromium && npm test
+      - if: failure()
+        run: docker compose logs --no-color | grep -v password
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: berlin
+          path: e2e/shots

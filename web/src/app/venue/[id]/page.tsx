@@ -13,6 +13,7 @@ import { type ApiError, api } from '@/lib/api';
 import { downloadIcs } from '@/lib/calendar';
 import { useLang } from '@/lib/i18n';
 import { isDate, toMinutes, venueNow } from '@/lib/time';
+import { settings } from '@/lib/settings';
 import type { Booking, Field, Policy, Slot, Venue } from '@/lib/types';
 
 const POLICY_HOURS: Record<Policy, number> = { SOFT: 1, STANDARD: 3, STRICT: 24 };
@@ -81,7 +82,8 @@ function VenuePage() {
 }
 
 function FieldCard({ field, chosen, onChoose }: { field: Field; chosen: boolean; onChoose: () => void }) {
-  const { t, sport, money } = useLang();
+  const { t, sport, money, fill } = useLang();
+  const cheapest = Math.min(field.pricePerHour, ...field.priceRules.map((r) => r.pricePerHour));
   const has = [
     field.hasLighting && t.light,
     field.hasLockerRoom && t.locker,
@@ -102,7 +104,8 @@ function FieldCard({ field, chosen, onChoose }: { field: Field; chosen: boolean;
           <span className="text-sm text-muted">{sport(field.sportCategory)}</span>
         </span>
         <span className="mt-0.5 block font-semibold">
-          {money(field.pricePerHour)} <span className="font-normal text-muted">{t.perHour}</span>
+          {field.priceRules.length > 0 ? fill(t.fromPrice, { sum: money(cheapest) }) : money(field.pricePerHour)}{' '}
+          <span className="font-normal text-muted">{t.perHour}</span>
         </span>
         <span className="mt-1.5 block text-sm text-muted">
           {[field.coverageType && t[field.coverageType], ...has].filter(Boolean).join(', ')}
@@ -146,6 +149,8 @@ function Picker({
     ...g,
     slots: data?.slots.filter((s) => toMinutes(s.startTime) >= g.from && toMinutes(s.startTime) < g.to) ?? [],
   }));
+  // Prices under the times only where they differ
+  const pricesDiffer = new Set(data?.slots.map((s) => s.price)).size > 1;
   const lengths = [
     { value: 60, label: t.hour1 },
     { value: 90, label: t.hour15 },
@@ -187,7 +192,7 @@ function Picker({
             .map((g) => (
               <div key={g.label} role="group" aria-label={g.label} className="mb-5">
                 <h3 className="mb-2 text-sm font-medium text-muted">{g.label}</h3>
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(4.75rem,1fr))] gap-2 tabular-nums">
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(5rem,1fr))] gap-2 tabular-nums">
                   {g.slots.map((s) => (
                     <button
                       key={s.startTime}
@@ -200,6 +205,7 @@ function Picker({
                       className="min-h-12 rounded-control border border-line bg-white text-[17px] font-semibold hover:border-ink aria-pressed:border-ink aria-pressed:bg-ball aria-pressed:ring-1 aria-pressed:ring-ink"
                     >
                       {s.startTime}
+                      {pricesDiffer && <span className="block pb-1 text-xs font-normal text-ink/70">{money(s.price, true)}</span>}
                     </button>
                   ))}
                 </div>
@@ -264,8 +270,12 @@ function Confirm(props: {
   onTaken: () => void;
   onUnverified: () => void;
 }) {
-  const { t, day, money, error: text } = useLang();
+  const { t, day, money, fill, error: text } = useLang();
   const router = useRouter();
+  const { payment } = settings();
+  const deposit = payment && props.slot.price > 0 ? Math.ceil((props.slot.price * payment.depositPercent) / 100) : 0;
+  const [payOnline, setPayOnline] = useState(!!payment?.required);
+  const pays = payOnline && deposit > 0;
   // Kept here because the slot list no longer has this slot once it is booked.
   const [slot] = useState(props.slot);
   const [notes, setNotes] = useState('');
@@ -277,20 +287,24 @@ function Confirm(props: {
     setBusy(true);
     setProblem(undefined);
     try {
-      const { booking } = await api<{ booking: Booking }>('/bookings', 'POST', {
+      const made = await api<{ booking: Booking; payment: { url: string } | null }>('/bookings', 'POST', {
         fieldId: props.field.id,
         date: props.date,
         startTime: slot.startTime,
         durationMinutes: props.duration,
         notes: notes.trim() || undefined,
+        payOnline: pays,
       });
-      setBooked(booking);
+      if (made.payment) {
+        window.location.assign(made.payment.url);
+        return; // the button stays busy until the payment page opens
+      }
+      setBooked(made.booking);
     } catch (err) {
       const { code } = err as ApiError;
       if (code === 'SLOT_TAKEN') props.onTaken();
       else if (code === 'PHONE_NOT_VERIFIED') props.onUnverified();
       else setProblem(text(err));
-    } finally {
       setBusy(false);
     }
   };
@@ -305,7 +319,8 @@ function Confirm(props: {
       <dd className="mt-0.5">{props.field.name}</dd>
       <dt className="sr-only">{t.price}</dt>
       <dd className="mt-2 font-semibold">
-        {money(slot.price)} <span className="font-normal text-muted">{t.payOnSite.toLowerCase()}</span>
+        {money(slot.price)}
+        {!deposit && <span className="font-normal text-muted"> {t.payOnSite.toLowerCase()}</span>}
       </dd>
     </dl>
   );
@@ -344,14 +359,35 @@ function Confirm(props: {
           {(a11y) => <textarea {...a11y} rows={2} maxLength={500} value={notes} onChange={(e) => setNotes(e.target.value)} className="control" />}
         </Labelled>
       </div>
-      <p className="mt-3 text-sm text-muted">{props.rule}</p>
+      {deposit > 0 && !payment!.required && (
+        <div className="mt-4">
+          <Segmented
+            label={t.payment}
+            value={payOnline ? 'online' : 'venue'}
+            onChange={(v) => setPayOnline(v === 'online')}
+            options={[
+              { value: 'venue', label: t.payAtVenue },
+              { value: 'online', label: t.payOnline },
+            ]}
+          />
+        </div>
+      )}
+      {pays && (
+        <p className="mt-3">
+          <b>{fill(deposit < slot.price ? t.payDeposit : t.payFull, { sum: money(deposit) })}</b>
+          <span className="block text-sm text-muted">{fill(t.holdNote, { n: payment!.holdMinutes })}</span>
+        </p>
+      )}
+      <p className="mt-3 text-sm text-muted">
+        {props.rule} {pays && t.noRefund}
+      </p>
       {problem && (
         <div className="mt-3">
           <Problem>{problem}</Problem>
         </div>
       )}
       <button type="button" disabled={busy} onClick={submit} className="btn btn-main mt-4 min-h-12 w-full">
-        {busy ? t.booking : t.confirmButton}
+        {busy ? t.booking : pays ? t.toPayment : t.confirmButton}
       </button>
     </Dialog>
   );

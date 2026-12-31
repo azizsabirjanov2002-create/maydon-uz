@@ -1,8 +1,10 @@
 import type { Prisma } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
+import { getCountryCallingCode } from 'libphonenumber-js';
 import { z } from 'zod';
 import type { AppContext } from '../app.js';
 import { Errors } from '../shared/errors.js';
+import { priceOf, rulesOf } from '../shared/prices.js';
 import { blackoutOnDate, distanceKm, freeStarts } from '../shared/slots.js';
 import { addDays, dayOfWeek, daysBetween, formatTime, toDbDate, toLocal } from '../shared/time.js';
 import { DateString, Duration, idParam } from '../shared/validation.js';
@@ -30,7 +32,13 @@ function dayInclude(date: string) {
       where: { startAt: { lt: toDbDate(addDays(date, 2)) }, endAt: { gt: toDbDate(addDays(date, -1)) } },
     },
     bookings: {
-      where: { date: toDbDate(date), status: { in: ['CONFIRMED', 'COMPLETED'] } },
+      where: {
+        date: toDbDate(date),
+        OR: [
+          { status: { in: ['CONFIRMED', 'COMPLETED'] } },
+          { status: 'AWAITING_PAYMENT', expiresAt: { gt: new Date() } },
+        ],
+      },
       select: { startMinute: true, endMinute: true, bufferMinutes: true },
     },
   } satisfies Prisma.FieldInclude;
@@ -38,8 +46,43 @@ function dayInclude(date: string) {
 
 type FieldOnDay = Prisma.FieldGetPayload<{ include: ReturnType<typeof dayInclude> }>;
 
-export async function catalogRoutes(app: FastifyInstance, { config }: AppContext) {
+export async function catalogRoutes(app: FastifyInstance, { config, payments }: AppContext) {
   const { prisma } = app;
+
+  /** What the web app has to know about this installation. */
+  app.get('/config', async () => ({
+    siteName: config.SITE_NAME,
+    timeZone: config.TIMEZONE,
+    currency: config.CURRENCY,
+    currencyDecimals: config.CURRENCY_DECIMALS,
+    callingCode: config.COUNTRY ? `+${getCountryCallingCode(config.COUNTRY)}` : null,
+    languages: config.LANGUAGES,
+    mapCenter: config.MAP_CENTER,
+    payment: payments && {
+      required: config.PAYMENT_REQUIRED,
+      depositPercent: config.DEPOSIT_PERCENT,
+      holdMinutes: config.PAYMENT_HOLD_MINUTES,
+    },
+  }));
+
+  /** Cities that have venues, the busiest first, each with the middle of its venues. */
+  app.get('/places', async () => {
+    const venues = await prisma.venue.findMany({
+      where: { status: 'APPROVED', isActive: true },
+      select: { city: true, lat: true, lng: true },
+      orderBy: { id: 'asc' },
+    });
+    const places = new Map<string, { name: string; lat: number; lng: number; venues: number }>();
+    for (const v of venues) {
+      const key = v.city.trim().toLowerCase();
+      const p = places.get(key) ?? { name: v.city.trim(), lat: 0, lng: 0, venues: 0 };
+      p.lat += (v.lat - p.lat) / (p.venues + 1);
+      p.lng += (v.lng - p.lng) / (p.venues + 1);
+      p.venues++;
+      places.set(key, p);
+    }
+    return { places: [...places.values()].sort((a, b) => b.venues - a.venues) };
+  });
 
   function slotsOf(field: FieldOnDay, date: string, durationMinutes: number) {
     const now = toLocal(new Date(), config.TIMEZONE);
@@ -67,7 +110,7 @@ export async function catalogRoutes(app: FastifyInstance, { config }: AppContext
     }).map((start) => ({
       startTime: formatTime(start),
       endTime: formatTime(start + durationMinutes),
-      price: Math.round((field.pricePerHour * durationMinutes) / 60),
+      price: priceOf(field, dayOfWeek(date), start, durationMinutes),
     }));
   }
 
@@ -75,7 +118,7 @@ export async function catalogRoutes(app: FastifyInstance, { config }: AppContext
     sports: await prisma.sportCategory.findMany({
       where: { isActive: true },
       orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
-      select: { id: true, slug: true, nameEn: true, nameRu: true, nameUz: true },
+      select: { id: true, slug: true, names: true },
     }),
   }));
 
@@ -107,7 +150,7 @@ export async function catalogRoutes(app: FastifyInstance, { config }: AppContext
       const fields = venue.fields.flatMap((field) => {
         const slots = slotsOf(field, q.date, q.durationMinutes);
         return slots.length > 0
-          ? [{ id: field.id, name: field.name, pricePerHour: field.pricePerHour, coverageType: field.coverageType, slots }]
+          ? [{ id: field.id, name: field.name, coverageType: field.coverageType, slots }]
           : [];
       });
       if (fields.length === 0) return [];
@@ -124,7 +167,8 @@ export async function catalogRoutes(app: FastifyInstance, { config }: AppContext
             photos: venue.photos,
           },
           distanceKm: Math.round(distanceKm(q.lat, q.lng, venue.lat, venue.lng) * 10) / 10,
-          minPricePerHour: Math.min(...fields.map((f) => f.pricePerHour)),
+          // The cheapest price among the times that are really free
+          minPrice: Math.min(...fields.flatMap((f) => f.slots.map((s) => s.price))),
           earliestSlot: fields.map((f) => f.slots[0]!.startTime).sort()[0]!,
           fields,
         },
@@ -139,7 +183,7 @@ export async function catalogRoutes(app: FastifyInstance, { config }: AppContext
     }
 
     results.sort((a, b) => {
-      if (q.sort === 'price') return a.minPricePerHour - b.minPricePerHour;
+      if (q.sort === 'price') return a.minPrice - b.minPrice;
       if (q.sort === 'earliest') return a.earliestSlot.localeCompare(b.earliestSlot);
       return a.distanceKm - b.distanceKm;
     });
@@ -172,6 +216,7 @@ export async function catalogRoutes(app: FastifyInstance, { config }: AppContext
         ...venue,
         fields: venue.fields.map(({ schedules, ...field }) => ({
           ...field,
+          priceRules: presentRules(field),
           schedule: schedules.map(presentHours),
         })),
       },
@@ -202,4 +247,8 @@ export function presentHours(row: { dayOfWeek: number; openMinute: number; close
     openTime: formatTime(row.openMinute),
     closeTime: formatTime(row.closeMinute),
   };
+}
+
+export function presentRules(field: { priceRules: unknown }) {
+  return rulesOf(field).map((r) => ({ ...r, from: formatTime(r.from), to: formatTime(r.to) }));
 }

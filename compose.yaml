@@ -1,12 +1,48 @@
-# PostgreSQL for development. It listens on this computer only.
+# The whole of Maydon: copy .env.example to .env, fill it in, then "docker compose up".
+# Only the database, for development: "docker compose up db".
 services:
   db:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: maydon
-      POSTGRES_PASSWORD: maydon
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env and fill it in}
       POSTGRES_DB: maydon
-    ports: ['127.0.0.1:5432:5432']
+    ports: ['127.0.0.1:${DB_PORT:-5432}:5432']
     volumes: ['db:/var/lib/postgresql/data']
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-U', 'maydon']
+      interval: 2s
+      retries: 30
+    restart: unless-stopped
+
+  api:
+    build: api
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://maydon:${POSTGRES_PASSWORD}@db:5432/maydon
+      HOST: 0.0.0.0
+      PORT: 3000
+      TRUST_PROXY: 'true'
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+
+  web:
+    build:
+      context: web
+      args:
+        NEXT_PUBLIC_TILE_URL: ${TILE_URL:-}
+    restart: unless-stopped
+
+  proxy:
+    image: caddy:2-alpine
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    ports: ['${HTTP_PORT:-8080}:80', '${HTTPS_PORT:-8443}:443']
+    volumes: ['./Caddyfile:/etc/caddy/Caddyfile:ro', 'caddy:/data']
+    depends_on: [api, web]
+    restart: unless-stopped
+
 volumes:
   db:
+  caddy:

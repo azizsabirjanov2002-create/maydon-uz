@@ -3,6 +3,8 @@ export class AppError extends Error {
     readonly statusCode: number,
     readonly code: string,
     message: string,
+    /** Anything the caller needs to act on it */
+    readonly details?: unknown,
   ) {
     super(message);
     this.name = 'AppError';
@@ -33,6 +35,9 @@ export const Errors = {
     new AppError(422, 'BOOKING_TOO_LONG', `This field can be booked for up to ${hours} hours`),
   bookingLimit: (max: number) =>
     new AppError(409, 'BOOKING_LIMIT', `You can have up to ${max} active bookings`),
+  paymentUnavailable: () => new AppError(502, 'PAYMENT_UNAVAILABLE', 'The payment could not be opened, try again later'),
+  seriesConflict: (dates: string[]) =>
+    new AppError(409, 'SERIES_CONFLICT', 'Some of these days are not free', { dates }),
   cancelNotAllowed: () =>
     new AppError(409, 'CANCEL_NOT_ALLOWED', 'Only an upcoming confirmed booking can be cancelled'),
 };

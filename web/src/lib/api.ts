@@ -1,6 +1,6 @@
 import type { Me, Role } from './types';
 
-const BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000/api/v1';
+const BASE = process.env.NEXT_PUBLIC_API_URL || '/api/v1';
 const KEY = 'maydon.session';
 
 interface Session {
@@ -12,9 +12,11 @@ interface Session {
 export class ApiError extends Error {
   constructor(
     readonly status: number,
-    /** Machine-readable code from the API, or NETWORK. Texts live in i18n.ts. */
+    /** Machine-readable code from the API, or NETWORK. Texts live in locales/. */
     readonly code: string,
     readonly fields: string[] = [],
+    /** Days that stand in the way of a series */
+    readonly dates: string[] = [],
   ) {
     super(code);
   }
@@ -79,7 +81,8 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
     throw new ApiError(
       res.status,
       data?.error ?? 'INTERNAL',
-      (data?.details ?? []).map((d: { path: string }) => d.path),
+      Array.isArray(data?.details) ? data.details.map((d: { path: string }) => d.path) : [],
+      data?.details?.dates ?? [],
     );
   }
   return data as T;

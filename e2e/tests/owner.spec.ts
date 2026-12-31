@@ -23,9 +23,18 @@ test('an owner adds a venue, a moderator approves it, and the day fills up', asy
     const another = page.getByRole('button', { name: 'Add a field' });
     if (name === 'Pitch 2') await another.click();
     await page.getByLabel('Field name').fill(name);
-    await page.getByLabel(/^Price per hour/).fill(price);
+    await page.getByLabel(/^Price per hour/).first().fill(price);
     await page.getByLabel('Lighting').check();
-    if (name === 'Pitch 1') await look(page, info, 'field-new');
+    if (name === 'Pitch 1') {
+      await look(page, info, 'field-new');
+      await page.getByRole('button', { name: 'Add a price' }).click();
+      const rule = page.getByRole('group', { name: 'Prices by time 1' });
+      await rule.getByLabel(/^Price per hour/).fill('220000');
+      await rule.getByRole('button', { name: 'Mon' }).click();
+      await rule.scrollIntoViewIfNeeded();
+      await look(page, info, 'field-prices');
+      await rule.getByRole('button', { name: 'Mon' }).click();
+    }
     await page.locator('form').filter({ has: page.getByLabel('Field name') }).getByRole('button', { name: 'Save' }).click();
     await expect(page.getByRole('button', { name: new RegExp(name) })).toBeVisible();
   }
@@ -71,6 +80,28 @@ test('an owner adds a venue, a moderator approves it, and the day fills up', asy
   await page.getByLabel('Guest name').fill('Malika, 10 people');
   await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
   await expect(field('Pitch 2').getByRole('button', { name: /Malika/ })).toBeVisible();
+
+  // A team that plays every week. The second try finds its own bookings in the way
+  const everyWeek = async (time: string) => {
+    await field('Pitch 2').getByRole('button', { name: `${time}, free` }).click();
+    await page.getByLabel('Guest name').fill('Veterans FC');
+    await page.getByLabel('Repeat').selectOption({ index: 2 });
+  };
+  await everyWeek('14:00');
+  await look(page, info, 'owner-weekly');
+  await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
+  await expect(field('Pitch 2').getByRole('button', { name: /Veterans/ })).toBeVisible();
+  await field('Pitch 2').getByRole('button', { name: /Veterans/ }).click();
+  await expect(page.getByRole('dialog').getByText('Every week')).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel booking' }).click();
+  await page.getByRole('button', { name: 'Cancel this booking?' }).click();
+  await expect(field('Pitch 2').getByRole('button', { name: /Veterans/ })).toHaveCount(0);
+  await everyWeek('14:00');
+  await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText(/^Not free on:/)).toBeVisible();
+  await look(page, info, 'owner-weekly-taken');
+  await page.getByRole('button', { name: 'Book the other days' }).click();
+  await expect(field('Pitch 2').getByRole('button', { name: /Veterans/ })).toBeVisible();
 
   await field('Pitch 2').getByRole('button', { name: '16:00, free' }).click();
   await page.getByText('Close time', { exact: true }).click();

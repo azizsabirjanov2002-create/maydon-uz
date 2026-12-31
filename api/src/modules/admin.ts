@@ -8,7 +8,7 @@ import { Errors } from '../shared/errors.js';
 import { toDbDate, toLocal } from '../shared/time.js';
 import { DateString, idParam, Page } from '../shared/validation.js';
 import { bookingInclude, BookingStatusFilter, presentBooking } from './bookings.js';
-import { presentHours } from './catalog.js';
+import { presentHours, presentRules } from './catalog.js';
 
 const OPEN: VenueStatus[] = ['SUBMITTED', 'UNDER_REVIEW'];
 
@@ -21,9 +21,10 @@ const DecisionBody = z
 const VisibilityBody = z.object({ isActive: z.boolean() });
 const SportBody = z.object({
   slug: z.string().regex(/^[a-z0-9-]{2,50}$/),
-  nameEn: z.string().trim().min(2).max(100),
-  nameRu: z.string().trim().min(2).max(100),
-  nameUz: z.string().trim().min(2).max(100),
+  /** By language code. English is what other languages fall back to. */
+  names: z
+    .record(z.string().regex(/^[a-z]{2,3}$/), z.string().trim().min(2).max(100))
+    .refine((n) => !!n.en, 'needs a name in English (en)'),
   sortOrder: z.number().int().optional(),
   isActive: z.boolean().optional(),
 });
@@ -50,7 +51,11 @@ export async function adminRoutes(app: FastifyInstance, { config }: AppContext) 
         ...r,
         venue: {
           ...r.venue,
-          fields: r.venue.fields.map(({ schedules, ...f }) => ({ ...f, schedule: schedules.map(presentHours) })),
+          fields: r.venue.fields.map(({ schedules, ...f }) => ({
+            ...f,
+            priceRules: presentRules(f),
+            schedule: schedules.map(presentHours),
+          })),
         },
       })),
     };

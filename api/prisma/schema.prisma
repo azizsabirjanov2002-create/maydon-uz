@@ -17,10 +17,19 @@ enum VenueStatus {
 }
 
 enum BookingStatus {
+  AWAITING_PAYMENT // holds the time until expiresAt
   CONFIRMED
   CANCELLED
   COMPLETED
   NO_SHOW
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUND_PENDING
+  REFUNDED
 }
 
 enum ActorRole {
@@ -49,9 +58,8 @@ enum CoverageType {
 model SportCategory {
   id        Int     @id @default(autoincrement())
   slug      String  @unique @db.VarChar(50)
-  nameEn    String  @map("name_en") @db.VarChar(100)
-  nameRu    String  @map("name_ru") @db.VarChar(100)
-  nameUz    String  @map("name_uz") @db.VarChar(100)
+  /// By language code: {"en": "Football", "ru": "Футбол"}. English is always there.
+  names     Json
   isActive  Boolean @default(true) @map("is_active")
   sortOrder Int     @default(0) @map("sort_order")
   fields    Field[]
@@ -65,6 +73,8 @@ model User {
   phone           String              @unique @db.VarChar(20)
   passwordHash    String              @map("password_hash") @db.VarChar(255)
   isPhoneVerified Boolean             @default(false) @map("is_phone_verified")
+  /// Language of the messages this person gets
+  language        String?             @db.VarChar(8)
   isActive        Boolean             @default(true) @map("is_active")
   createdAt       DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
   bookings        Booking[]
@@ -147,8 +157,10 @@ model Field {
   venueId            Int                @map("venue_id")
   sportCategoryId    Int                @map("sport_category_id")
   name               String             @db.VarChar(200)
-  /// Whole units of your currency
+  /// In the smallest unit of the currency: cents for euros, whole sums for UZS with 0 decimals
   pricePerHour       Int                @map("price_per_hour")
+  /// Other prices for some hours: [{"days": [4, 5], "from": 1080, "to": 1380, "pricePerHour": 250000}]
+  priceRules         Json               @default("[]") @map("price_rules")
   /// Minutes kept free after every booking
   bufferMinutes      Int                @default(15) @map("buffer_minutes")
   maxBookingHours    Int                @default(3) @map("max_booking_hours")
@@ -203,30 +215,58 @@ model BlackoutPeriod {
 /// Overlaps are rejected by the no_overlapping_bookings exclusion constraint,
 /// which Prisma cannot express. See the first migration.
 model Booking {
-  id            Int           @id @default(autoincrement())
-  fieldId       Int           @map("field_id")
+  id             Int           @id @default(autoincrement())
+  fieldId        Int           @map("field_id")
   /// Null when the owner took the booking by phone or on the spot
-  userId        Int?          @map("user_id")
-  guestName     String?       @map("guest_name") @db.VarChar(200)
-  guestPhone    String?       @map("guest_phone") @db.VarChar(20)
-  date          DateTime      @db.Date
-  startMinute   Int           @map("start_minute")
-  endMinute     Int           @map("end_minute")
+  userId         Int?          @map("user_id")
+  guestName      String?       @map("guest_name") @db.VarChar(200)
+  guestPhone     String?       @map("guest_phone") @db.VarChar(20)
+  date           DateTime      @db.Date
+  startMinute    Int           @map("start_minute")
+  endMinute      Int           @map("end_minute")
   /// Copied from the field, so later changes do not move old bookings
-  bufferMinutes Int           @map("buffer_minutes")
-  totalAmount   Int           @map("total_amount")
-  status        BookingStatus @default(CONFIRMED)
-  cancelledBy   ActorRole?    @map("cancelled_by")
-  notes         String?       @db.VarChar(500)
-  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
-  field         Field         @relation(fields: [fieldId], references: [id])
-  user          User?         @relation(fields: [userId], references: [id])
+  bufferMinutes  Int           @map("buffer_minutes")
+  totalAmount    Int           @map("total_amount")
+  status         BookingStatus @default(CONFIRMED)
+  /// When an unpaid booking gives its time back
+  expiresAt      DateTime?     @map("expires_at") @db.Timestamptz(3)
+  /// The same for all bookings of a weekly series
+  seriesId       String?       @map("series_id") @db.Uuid
+  reminderSentAt DateTime?     @map("reminder_sent_at") @db.Timestamptz(3)
+  cancelledBy    ActorRole?    @map("cancelled_by")
+  notes          String?       @db.VarChar(500)
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+  field          Field         @relation(fields: [fieldId], references: [id])
+  user           User?         @relation(fields: [userId], references: [id])
+  payments       Payment[]
 
+  @@index([seriesId])
   @@index([fieldId, date])
   @@index([userId, status])
   @@index([status, date])
   @@map("bookings")
+}
+
+/// Money taken online for a booking. A new attempt is a new row.
+model Payment {
+  id        Int           @id @default(autoincrement())
+  bookingId Int           @map("booking_id")
+  provider  String        @db.VarChar(50)
+  /// The provider's own number of this payment
+  reference String?       @db.VarChar(200)
+  /// Where the player pays
+  url       String?       @db.VarChar(2000)
+  amount    Int
+  status    PaymentStatus @default(PENDING)
+  createdAt DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+  booking   Booking       @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, reference])
+  @@index([bookingId])
+  @@index([status])
+  @@map("payments")
 }
 
 model ModerationRequest {

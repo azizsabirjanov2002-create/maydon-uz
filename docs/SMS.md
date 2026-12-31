@@ -2,7 +2,7 @@
 
 Maydon does not depend on one gateway. It hands every message to an HTTP address of yours, and a small function there calls whichever gateway you use.
 
-Set in `api/.env`:
+Set:
 
 ```
 SMS_PROVIDER=webhook
@@ -23,6 +23,8 @@ Content-Type: application/json
 Answer with any 2xx status once the gateway has accepted the message. Any other status, or no answer within 10 seconds, tells the player that the SMS was not sent, and they can try again.
 
 Your function should check the token and refuse requests without it, or strangers could send SMS at your expense.
+
+The texts are in [`api/src/shared/messages.ts`](../api/src/shared/messages.ts), by language.
 
 To skip the extra function, write a class with a `send({ to, text })` method and pass it to `buildApp(config, { sms })`, see [`api/src/shared/sms.ts`](../api/src/shared/sms.ts).
 

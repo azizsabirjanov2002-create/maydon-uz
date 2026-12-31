@@ -1,21 +1,26 @@
+import { randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from '../app.js';
 import { audit } from '../shared/audit.js';
 import { requireRole } from '../shared/auth.js';
-import { Errors } from '../shared/errors.js';
-import { minutesUntil, formatDate, toDbDate, toLocal } from '../shared/time.js';
-import { DateString, idParam, OptionalId, Page, Phone, Time } from '../shared/validation.js';
+import { AppError, Errors } from '../shared/errors.js';
+import { PricePerHour, priceOf, PriceRulesBody } from '../shared/prices.js';
+import { clashes } from '../shared/slots.js';
+import { addDays, dayOfWeek, formatDate, minutesUntil, toDbDate, toLocal } from '../shared/time.js';
+import { DateString, idParam, OptionalId, Page, phone, Time } from '../shared/validation.js';
 import {
   bookableField,
   bookingInclude,
   BookingStatusFilter,
   CreateBookingBody,
+  HOLDING,
   isOverlapError,
   presentBooking,
 } from './bookings.js';
-import { presentHours } from './catalog.js';
+import { presentHours, presentRules } from './catalog.js';
+import { releaseUnpaid } from './payments.js';
 
 const VenueBody = z.object({
   name: z.string().trim().min(2).max(300),
@@ -34,7 +39,7 @@ const VenueBody = z.object({
 const FieldBody = z.object({
   sportCategoryId: z.number().int().positive(),
   name: z.string().trim().min(1).max(200),
-  pricePerHour: z.number().int().min(0).max(1_000_000_000),
+  pricePerHour: PricePerHour,
   bufferMinutes: z.number().int().min(0).max(120),
   maxBookingHours: z.number().int().min(1).max(24),
   bookingHorizonDays: z.number().int().min(1).max(365),
@@ -68,12 +73,6 @@ const BlackoutBody = z
   })
   .refine((b) => new Date(b.endAt) > new Date(b.startAt), 'endAt must be after startAt');
 
-/** A booking the owner took by phone or on the spot. */
-const ManualBookingBody = CreateBookingBody.extend({
-  guestName: z.string().trim().min(2).max(200),
-  guestPhone: Phone.optional(),
-});
-
 const BookingsQuery = Page.extend({
   fieldId: OptionalId,
   date: DateString.optional(),
@@ -86,6 +85,14 @@ const MODERATED_KEYS = ['name', 'description', 'address', 'city', 'district', 'l
 
 export async function ownerRoutes(app: FastifyInstance, { config }: AppContext) {
   const { prisma } = app;
+  /** A booking the owner took by phone or on the spot, once or every week. */
+  const ManualBookingBody = CreateBookingBody.extend({
+    guestName: z.string().trim().min(2).max(200),
+    guestPhone: phone(config.COUNTRY).optional(),
+    weeks: z.number().int().min(1).max(52).default(1),
+    /** Book the free weeks and leave out the others */
+    skipTaken: z.boolean().default(false),
+  });
   app.addHook('preHandler', requireRole('OWNER'));
 
   async function ownVenue(id: number, ownerId: number) {
@@ -133,6 +140,7 @@ export async function ownerRoutes(app: FastifyInstance, { config }: AppContext) 
         ...venue,
         fields: venue.fields.map(({ schedules, ...field }) => ({
           ...field,
+          priceRules: presentRules(field),
           schedule: schedules.sort((a, b) => a.dayOfWeek - b.dayOfWeek).map(presentHours),
         })),
       },
@@ -236,6 +244,14 @@ export async function ownerRoutes(app: FastifyInstance, { config }: AppContext) 
     return { schedule: rows.map(presentHours) };
   });
 
+  /** Replaces the special prices of a field. Bookings already made keep theirs. */
+  app.put('/fields/:id/prices', async (req) => {
+    const field = await ownField(idParam(req.params), req.user.sub);
+    const { rules } = PriceRulesBody.parse(req.body);
+    const updated = await prisma.field.update({ where: { id: field.id }, data: { priceRules: rules } });
+    return { rules: presentRules(updated) };
+  });
+
   app.get('/fields/:id/blackouts', async (req) => {
     const field = await ownField(idParam(req.params), req.user.sub);
     return {
@@ -290,34 +306,77 @@ export async function ownerRoutes(app: FastifyInstance, { config }: AppContext) 
     const ownerId = req.user.sub;
     const body = ManualBookingBody.parse(req.body);
     const now = toLocal(new Date(), config.TIMEZONE);
+    const dates = Array.from({ length: body.weeks }, (_, i) => addDays(body.date, i * 7));
+    const end = body.startTime + body.durationMinutes;
+
+    // The first day must be fine in every way, so mistakes get a precise answer.
     // A walk-in may take a slot that has just begun, hence the negative lead.
-    const field = await bookableField(prisma, config, { ...body, now, ownerId, minLead: -30 });
-    try {
-      const booking = await prisma.$transaction(async (tx) => {
-        const created = await tx.booking.create({
-          data: {
-            fieldId: field.id,
-            guestName: body.guestName,
-            guestPhone: body.guestPhone,
-            date: toDbDate(body.date),
-            startMinute: body.startTime,
-            endMinute: body.startTime + body.durationMinutes,
-            bufferMinutes: field.bufferMinutes,
-            totalAmount: Math.round((field.pricePerHour * body.durationMinutes) / 60),
-            notes: body.notes,
-          },
-          include: bookingInclude,
-        });
-        await audit(tx, {
-          entityType: 'booking',
-          entityId: created.id,
-          action: 'created',
-          actorRole: 'OWNER',
-          actorId: ownerId,
-        });
-        return created;
+    const check = (date: string) =>
+      bookableField(prisma, config, { ...body, date, now, ownerId, minLead: -30, anyDate: true });
+    const field = await check(body.date).catch((err: unknown) => {
+      if (body.weeks > 1 && err instanceof AppError && err.code === 'SLOT_BLACKOUT') return null;
+      throw err;
+    });
+    await releaseUnpaid(prisma, body.fieldId);
+
+    const free: string[] = [];
+    const taken: string[] = [];
+    if (body.weeks > 1) {
+      const booked = await prisma.booking.findMany({
+        where: { fieldId: body.fieldId, date: { in: dates.map(toDbDate) }, status: { in: [...HOLDING] } },
       });
-      return reply.status(201).send({ booking: presentBooking(booking) });
+      for (const date of dates) {
+        const open = date === body.date ? field : await check(date).catch(() => null);
+        const clash =
+          !open ||
+          booked.some(
+            (b) =>
+              formatDate(b.date) === date &&
+              clashes(
+                { start: body.startTime, end, bufferMinutes: open.bufferMinutes },
+                { start: b.startMinute, end: b.endMinute, bufferMinutes: b.bufferMinutes },
+              ),
+          );
+        (clash ? taken : free).push(date);
+      }
+      if (free.length === 0 || (taken.length > 0 && !body.skipTaken)) throw Errors.seriesConflict(taken);
+    } else {
+      free.push(body.date);
+    }
+
+    const target = field ?? (await check(free[0]!));
+    const seriesId = free.length > 1 ? randomUUID() : null;
+    try {
+      const bookings = await prisma.$transaction(async (tx) => {
+        const rows = [];
+        for (const date of free) {
+          const created = await tx.booking.create({
+            data: {
+              fieldId: target.id,
+              guestName: body.guestName,
+              guestPhone: body.guestPhone,
+              date: toDbDate(date),
+              startMinute: body.startTime,
+              endMinute: end,
+              bufferMinutes: target.bufferMinutes,
+              totalAmount: priceOf(target, dayOfWeek(date), body.startTime, body.durationMinutes),
+              notes: body.notes,
+              seriesId,
+            },
+            include: bookingInclude,
+          });
+          await audit(tx, {
+            entityType: 'booking',
+            entityId: created.id,
+            action: 'created',
+            actorRole: 'OWNER',
+            actorId: ownerId,
+          });
+          rows.push(created);
+        }
+        return rows;
+      });
+      return reply.status(201).send({ booking: presentBooking(bookings[0]!), created: free, skipped: taken });
     } catch (err) {
       if (isOverlapError(err)) throw Errors.slotTaken();
       throw err;

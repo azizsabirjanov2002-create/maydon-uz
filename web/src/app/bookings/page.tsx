@@ -2,7 +2,8 @@
 
 import { CalendarPlus } from 'lucide-react';
 import Link from 'next/link';
-import { useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { Suspense, useState } from 'react';
 import useSWR from 'swr';
 import { Guard } from '@/components/guard';
 import { Badge, Dialog, Empty, Problem, Range, Segmented, Skeleton } from '@/components/ui';
@@ -12,10 +13,14 @@ import { useLang } from '@/lib/i18n';
 import { toMinutes, venueNow } from '@/lib/time';
 import type { Booking } from '@/lib/types';
 
-const TONE = { CONFIRMED: 'good', CANCELLED: 'calm', COMPLETED: 'calm', NO_SHOW: 'bad' } as const;
+const TONE = { AWAITING_PAYMENT: 'wait', CONFIRMED: 'good', CANCELLED: 'calm', COMPLETED: 'calm', NO_SHOW: 'bad' } as const;
 
 export default function Page() {
-  return <Guard role="USER">{() => <MyBookings />}</Guard>;
+  return (
+    <Suspense>
+      <Guard role="USER">{() => <MyBookings />}</Guard>
+    </Suspense>
+  );
 }
 
 /** Minutes until the start, on the venue's clock. */
@@ -26,12 +31,26 @@ function lead(b: Booking) {
 }
 
 function MyBookings() {
-  const { t, day, money, error: text } = useLang();
+  const { t, day, money, fill, error: text } = useLang();
+  /** The booking a payment page just sent the player back for */
+  const params = useSearchParams();
+  const back = Number(params.get('paid'));
+  const declined = params.has('declined');
+  const [problem, setProblem] = useState<unknown>();
   const [tab, setTab] = useState<'next' | 'past'>('next');
   const [cancelling, setCancelling] = useState<Booking>();
-  const { data, error, mutate } = useSWR<{ bookings: Booking[] }>('/bookings/my?limit=100');
+  const { data, error, mutate } = useSWR<{ bookings: Booking[] }>('/bookings/my?limit=100', {
+    // The payment service tells the server, not this page, so look until the news is there
+    refreshInterval: (latest) => (latest?.bookings.some((b) => b.status === 'AWAITING_PAYMENT') ? 3000 : 0),
+  });
 
-  const isNext = (b: Booking) => b.status === 'CONFIRMED' && lead(b) + b.durationMinutes > 0;
+  const isNext = (b: Booking) =>
+    (b.status === 'CONFIRMED' || b.status === 'AWAITING_PAYMENT') && lead(b) + b.durationMinutes > 0;
+  const pay = (b: Booking) =>
+    api<{ payment: { url: string } }>(`/bookings/${b.id}/pay`, 'POST', {}).then(
+      ({ payment }) => window.location.assign(payment.url),
+      setProblem,
+    );
   const rows = data?.bookings.filter((b) => isNext(b) === (tab === 'next')) ?? [];
   if (tab === 'next') rows.reverse(); // the API lists the latest first, the soonest game matters here
 
@@ -49,6 +68,11 @@ function MyBookings() {
           ]}
         />
       </div>
+      {problem !== undefined && (
+        <div className="mb-4">
+          <Problem>{text(problem)}</Problem>
+        </div>
+      )}
       {error ? (
         <Problem onRetry={() => void mutate()}>{text(error)}</Problem>
       ) : !data ? (
@@ -74,10 +98,20 @@ function MyBookings() {
               </p>
               <p className="text-muted">
                 {b.venue.address}. {money(b.totalAmount)}
+                {b.paidAmount > 0 && `. ${fill(t.paid, { sum: money(b.paidAmount) })}`}
+                {b.refundedAmount > 0 && `. ${fill(t.refunded, { sum: money(b.refundedAmount) })}`}
               </p>
+              {b.status === 'AWAITING_PAYMENT' && b.id === back && (
+                <p className="mt-3 rounded-control bg-sky px-4 py-3 text-sky-ink">{declined ? t.declined : t.checkingPayment}</p>
+              )}
               {tab === 'next' && (
                 <div className="mt-4 flex flex-wrap gap-2">
-                  <button type="button" onClick={() => downloadIcs(b)} className="btn btn-plain">
+                  {b.status === 'AWAITING_PAYMENT' && (
+                    <button type="button" onClick={() => pay(b)} className="btn btn-main">
+                      {t.toPayment}
+                    </button>
+                  )}
+                  <button type="button" hidden={b.status !== 'CONFIRMED'} onClick={() => downloadIcs(b)} className="btn btn-plain">
                     <CalendarPlus className="size-5" />
                     {t.addToCalendar}
                   </button>
@@ -116,7 +150,7 @@ function CancelDialog({ booking: b, onClose, onDone }: { booking: Booking; onClo
         {b.venue.name}, {b.field.name}. {day(b.date)}, <Range from={b.startTime} to={b.endTime} />.
       </p>
       {lead(b) < b.freeCancellationHours * 60 && (
-        <p className="mt-3 rounded-control bg-clay-soft px-4 py-3 text-clay">{fill(t.lateCancel, { n: b.freeCancellationHours })}</p>
+        <p className="mt-3 rounded-control bg-clay-soft px-4 py-3 text-clay">{fill(t.lateCancel, { n: b.freeCancellationHours })} {b.paidAmount > 0 && t.noRefundNow}</p>
       )}
       {problem !== undefined && (
         <div className="mt-3">

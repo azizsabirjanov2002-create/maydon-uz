@@ -8,23 +8,39 @@ import { adminRoutes } from './modules/admin.js';
 import { authRoutes } from './modules/auth.js';
 import { bookingRoutes } from './modules/bookings.js';
 import { catalogRoutes } from './modules/catalog.js';
+import { paymentRoutes } from './modules/payments.js';
 import { ownerRoutes } from './modules/owner.js';
 import { prismaPlugin } from './plugins/prisma.js';
 import { AppError } from './shared/errors.js';
+import { loadPaymentProvider, type PaymentProvider } from './shared/payments.js';
 import { createSmsProvider, type SmsProvider } from './shared/sms.js';
 
 export interface AppContext {
   config: Config;
   sms: SmsProvider;
+  /** Null when this installation takes no online payments */
+  payments: PaymentProvider | null;
 }
 
-/** Builds the API without listening. Pass your own `sms` to replace the built-in providers. */
-export async function buildApp(config: Config, overrides: { sms?: SmsProvider } = {}): Promise<FastifyInstance> {
-  const context: AppContext = { config, sms: overrides.sms ?? createSmsProvider(config) };
+declare module 'fastify' {
+  interface FastifyInstance {
+    context: AppContext;
+  }
+}
+
+/** Builds the API without listening. Pass your own `sms` or `payments` to replace the configured ones. */
+export async function buildApp(config: Config, overrides: Partial<Omit<AppContext, 'config'>> = {}): Promise<FastifyInstance> {
+  const context: AppContext = {
+    config,
+    sms: overrides.sms ?? createSmsProvider(config),
+    payments: overrides.payments !== undefined ? overrides.payments : await loadPaymentProvider(config),
+  };
   const app = Fastify({
     trustProxy: config.TRUST_PROXY,
     logger: config.NODE_ENV === 'test' ? false : { level: 'info' },
   });
+
+  app.decorate('context', context);
 
   app.setErrorHandler((err: FastifyError | AppError | ZodError, req, reply) => {
     if (err instanceof ZodError) {
@@ -35,7 +51,7 @@ export async function buildApp(config: Config, overrides: { sms?: SmsProvider } 
       });
     }
     if (err instanceof AppError) {
-      return reply.status(err.statusCode).send({ error: err.code, message: err.message });
+      return reply.status(err.statusCode).send({ error: err.code, message: err.message, details: err.details });
     }
     const status = err.statusCode ?? 500;
     if (status < 500) {
@@ -68,6 +84,7 @@ export async function buildApp(config: Config, overrides: { sms?: SmsProvider } 
       await v1.register((r) => authRoutes(r, context), { prefix: '/auth' });
       await v1.register((r) => catalogRoutes(r, context));
       await v1.register((r) => bookingRoutes(r, context), { prefix: '/bookings' });
+      await v1.register((r) => paymentRoutes(r, context), { prefix: '/payments' });
       await v1.register((r) => ownerRoutes(r, context), { prefix: '/owner' });
       await v1.register((r) => adminRoutes(r, context), { prefix: '/admin' });
     },

@@ -6,7 +6,9 @@ import { usePathname, useRouter } from 'next/navigation';
 import type { ReactNode } from 'react';
 import useSWR, { SWRConfig } from 'swr';
 import { type ApiError, api, loadMe, setSession } from '@/lib/api';
-import { LANGS, type Lang, useLang } from '@/lib/i18n';
+import { languages, useLang } from '@/lib/i18n';
+import { settings } from '@/lib/settings';
+import { LOCALES } from '@/locales';
 import type { Me } from '@/lib/types';
 
 export const useMe = () => useSWR<Me | null, ApiError>('me', loadMe, { shouldRetryOnError: false });
@@ -52,7 +54,7 @@ function Frame({ children }: { children: ReactNode }) {
               <path d="M17 2v20" stroke="#fff" strokeWidth="2.5" />
               <circle cx="17" cy="12" r="4.5" fill="#dcf14a" />
             </svg>
-            Maydon
+            {settings().siteName}
           </Link>
           <nav aria-label="Main" className="mr-auto hidden gap-1 md:flex">
             {links.map(({ href, label }) => (
@@ -67,14 +69,19 @@ function Frame({ children }: { children: ReactNode }) {
             ))}
           </nav>
           <select
-            aria-label="Til, язык, language"
+            aria-label="Language"
+            hidden={languages().length < 2}
             value={lang}
-            onChange={(e) => setLang(e.target.value as Lang)}
+            onChange={(e) => {
+              setLang(e.target.value);
+              // Messages to the phone follow the choice
+              if (me?.role === 'USER') void api('/auth/me', 'PATCH', { language: e.target.value }).catch(() => {});
+            }}
             className="min-h-10 rounded-control bg-transparent px-1 text-[15px] font-medium *:text-ink"
           >
-            {LANGS.map((l) => (
-              <option key={l.code} value={l.code}>
-                {l.label}
+            {languages().map((l) => (
+              <option key={l} value={l}>
+                {LOCALES[l]!.label}
               </option>
             ))}
           </select>

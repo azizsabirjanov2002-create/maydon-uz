@@ -1,8 +1,20 @@
+import { type CountryCode, parsePhoneNumberFromString } from 'libphonenumber-js';
 import { z } from 'zod';
 import { isDate, parseTime } from './time.js';
 
-/** Any international number in E.164 form, for example +998901234567 */
-export const Phone = z.string().regex(/^\+[1-9]\d{8,14}$/, 'must look like +998901234567');
+/** Turns "+49 30 123456" into +4930123456. With a country, "030 123456" works too. */
+export const phone = (country?: CountryCode) =>
+  z
+    .string()
+    .max(40)
+    .transform((value, ctx) => {
+      const parsed = parsePhoneNumberFromString(value, country);
+      if (!parsed?.isPossible()) {
+        ctx.addIssue({ code: 'custom', message: 'must be a phone number with its country code' });
+        return z.NEVER;
+      }
+      return parsed.number as string;
+    });
 export const Password = z.string().min(8).max(72);
 export const DateString = z.string().refine(isDate, 'must be a real date, YYYY-MM-DD');
 

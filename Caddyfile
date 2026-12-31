@@ -1,0 +1,10 @@
+# One address for everything. With a domain in SITE_ADDRESS, Caddy also gets the HTTPS certificate.
+{$SITE_ADDRESS::80} {
+	encode gzip
+	handle /api/* {
+		reverse_proxy api:3000
+	}
+	handle {
+		reverse_proxy web:3001
+	}
+}

@@ -10,6 +10,7 @@ import { type ApiError, api } from '@/lib/api';
 import { useLang } from '@/lib/i18n';
 import { addDays, toInstant, toMinutes, toTime, venueNow, weekday } from '@/lib/time';
 import { showPhone } from '@/lib/phone';
+import { priceOf } from '@/lib/prices';
 import type { Blackout, Booking, Field, OwnerVenue, Venue } from '@/lib/types';
 
 const PX = 1.1; // height of one minute
@@ -126,7 +127,7 @@ function DayGrid({ venueId }: { venueId: number }) {
   const to = Math.ceil(Math.max(...openDays.map((h) => toMinutes(h.closeTime)), 0) / 60) * 60;
   const y = (minutes: number) => (minutes - from) * PX;
   const showsNow = date === now.date && now.minutes > from && now.minutes < to;
-  const paid = live.filter((b) => b.status !== 'NO_SHOW');
+  const paid = live.filter((b) => b.status === 'CONFIRMED' || b.status === 'COMPLETED');
 
   /** The part of a closure that falls on the shown date. */
   const onDate = (b: Blackout) => {
@@ -264,6 +265,8 @@ function DayGrid({ venueId }: { venueId: number }) {
                         className={`absolute inset-x-1 flex flex-col items-start overflow-hidden rounded-lg px-2.5 py-1.5 text-left leading-tight ${
                           b.status === 'NO_SHOW'
                             ? 'border border-clay/40 bg-clay-soft text-clay'
+                            : b.status === 'AWAITING_PAYMENT'
+                              ? 'border-2 border-dashed border-court bg-white text-court'
                             : b.source === 'OWNER'
                               ? 'bg-sky text-sky-ink hover:brightness-95'
                               : 'bg-court text-white hover:bg-ink'
@@ -305,19 +308,19 @@ function DayGrid({ venueId }: { venueId: number }) {
 }
 
 function NewEntry({ cell, date, onClose, onDone }: { cell: FreeCell; date: string; onClose: () => void; onDone: () => void }) {
-  const { t, day, money, error: text } = useLang();
+  const { t, day, money, fill, error: text } = useLang();
   const { field, start } = cell;
   const [kind, setKind] = useState<'booking' | 'closure'>('booking');
   const [minutes, setMinutes] = useState(60);
+  const [weeks, setWeeks] = useState(1);
+  const formRef = useRef<HTMLFormElement>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<ApiError>();
   const longest = kind === 'booking' ? field.maxBookingHours * 60 : 720;
   const lengths = [60, 90, 120, 180, 240, 360, 720].filter((m) => m <= longest);
 
-  const submit = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const form = new FormData(e.currentTarget);
-    const phone = String(form.get('guestPhone') ?? '').replace(/\D/g, '');
+  const save = async (form: FormData, skipTaken: boolean) => {
+    const phone = String(form.get('guestPhone') ?? '').trim();
     setBusy(true);
     setProblem(undefined);
     try {
@@ -328,7 +331,9 @@ function NewEntry({ cell, date, onClose, onDone }: { cell: FreeCell; date: strin
           startTime: toTime(start),
           durationMinutes: minutes,
           guestName: form.get('guestName'),
-          guestPhone: phone ? `+${phone}` : undefined,
+          guestPhone: phone || undefined,
+          weeks,
+          skipTaken,
         });
       } else {
         await api(`/owner/fields/${field.id}/blackouts`, 'POST', {
@@ -342,6 +347,11 @@ function NewEntry({ cell, date, onClose, onDone }: { cell: FreeCell; date: strin
       setProblem(err as ApiError);
       setBusy(false);
     }
+  };
+
+  const submit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    void save(new FormData(e.currentTarget), false);
   };
 
   return (
@@ -359,7 +369,7 @@ function NewEntry({ cell, date, onClose, onDone }: { cell: FreeCell; date: strin
           { value: 'closure', label: t.closeTime },
         ]}
       />
-      <form onSubmit={submit} className="mt-4 space-y-4">
+      <form ref={formRef} onSubmit={submit} className="mt-4 space-y-4">
         {kind === 'booking' ? (
           <>
             <TextInput label={t.guestName} name="guestName" required minLength={2} maxLength={200} autoFocus />
@@ -368,7 +378,6 @@ function NewEntry({ cell, date, onClose, onDone }: { cell: FreeCell; date: strin
               name="guestPhone"
               type="tel"
               inputMode="tel"
-              placeholder="+998 90 123 45 67"
               error={problem?.fields.includes('guestPhone') ? t.phoneHint : undefined}
             />
           </>
@@ -386,8 +395,35 @@ function NewEntry({ cell, date, onClose, onDone }: { cell: FreeCell; date: strin
             </select>
           )}
         </Labelled>
-        {kind === 'booking' && <p className="font-semibold">{money(Math.round((field.pricePerHour * minutes) / 60))}</p>}
-        {problem && <Problem>{text(problem)}</Problem>}
+        {kind === 'booking' && (
+          <Labelled label={t.every}>
+            {(a11y) => (
+              <select {...a11y} className="control" value={weeks} onChange={(e) => setWeeks(Number(e.target.value))}>
+                <option value={1}>{t.once}</option>
+                {[2, 4, 8, 12, 16, 26, 52].map((n) => (
+                  <option key={n} value={n}>
+                    {fill(t.weeklyUntil, { date: day(addDays(date, (n - 1) * 7), { day: 'numeric', month: 'long', year: 'numeric' }) })}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Labelled>
+        )}
+        {kind === 'booking' && (
+          <p className="font-semibold">{money(priceOf(field, weekday(date), start, minutes))}</p>
+        )}
+        {problem?.code === 'SERIES_CONFLICT' ? (
+          <div role="alert" className="space-y-3 rounded-control bg-clay-soft px-4 py-3 text-clay">
+            <p>{fill(t.takenDays, { dates: problem.dates.map((d) => day(d)).join(', ') })}</p>
+            {problem.dates.length < weeks && (
+              <button type="button" disabled={busy} className="btn btn-plain" onClick={() => void save(new FormData(formRef.current!), true)}>
+                {t.bookOthers}
+              </button>
+            )}
+          </div>
+        ) : (
+          problem && <Problem>{text(problem)}</Problem>
+        )}
         <button type="submit" disabled={busy} className="btn btn-main min-h-12 w-full">
           {t.save}
         </button>
@@ -397,16 +433,16 @@ function NewEntry({ cell, date, onClose, onDone }: { cell: FreeCell; date: strin
 }
 
 function BookingCard({ booking: b, onClose, onDone }: { booking: Booking; onClose: () => void; onDone: () => void }) {
-  const { t, day, money, error: text } = useLang();
+  const { t, day, money, fill, error: text } = useLang();
   const [busy, setBusy] = useState(false);
-  const [sure, setSure] = useState(false);
+  const [sure, setSure] = useState<'one' | 'following'>();
   const [problem, setProblem] = useState<unknown>();
   const now = venueNow();
   const started = b.date < now.date || (b.date === now.date && toMinutes(b.startTime) <= now.minutes);
-  const act = async (path: string) => {
+  const act = async (path: string, body = {}) => {
     setBusy(true);
     try {
-      await api(path, 'POST', {});
+      await api(path, 'POST', body);
       onDone();
     } catch (err) {
       setProblem(err);
@@ -424,9 +460,11 @@ function BookingCard({ booking: b, onClose, onDone }: { booking: Booking; onClos
         </p>
         {b.notes && <p className="rounded-control bg-page px-3 py-2">{b.notes}</p>}
       </div>
-      <div className="mt-3 flex gap-2">
-        <Badge tone={b.status === 'NO_SHOW' ? 'bad' : 'good'}>{t[b.status]}</Badge>
-        <Badge tone="wait">{b.source === 'OWNER' ? t.byPhone : t.online}</Badge>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <Badge tone={b.status === 'NO_SHOW' ? 'bad' : b.status === 'AWAITING_PAYMENT' ? 'wait' : 'good'}>{t[b.status]}</Badge>
+        <Badge tone="calm">{b.source === 'OWNER' ? t.byPhone : t.online}</Badge>
+        {b.seriesId && <Badge tone="calm">{t.weekly}</Badge>}
+        {b.paidAmount > 0 && <Badge tone="good">{fill(t.paid, { sum: money(b.paidAmount) })}</Badge>}
       </div>
       {problem !== undefined && (
         <div className="mt-3">
@@ -445,11 +483,21 @@ function BookingCard({ booking: b, onClose, onDone }: { booking: Booking; onClos
             {t.noShow}
           </button>
         )}
-        {!started && b.status === 'CONFIRMED' && (
-          <button type="button" disabled={busy} onClick={() => (sure ? act(`/bookings/${b.id}/cancel`) : setSure(true))} className="btn btn-danger">
-            {sure ? t.cancelQuestion : t.cancelBooking}
-          </button>
-        )}
+        {!started &&
+          (b.status === 'CONFIRMED' || b.status === 'AWAITING_PAYMENT') &&
+          (b.seriesId ? (['one', 'following'] as const) : (['one'] as const)).map((which) => (
+            <button
+              key={which}
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                sure === which ? act(`/bookings/${b.id}/cancel`, { following: which === 'following' }) : setSure(which)
+              }
+              className="btn btn-danger"
+            >
+              {sure === which ? t.cancelQuestion : which === 'one' ? t.cancelBooking : t.cancelFollowing}
+            </button>
+          ))}
       </div>
     </Dialog>
   );

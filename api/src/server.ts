@@ -2,23 +2,38 @@ import 'dotenv/config';
 import { buildApp } from './app.js';
 import { loadConfig } from './config.js';
 import { completePastBookings } from './modules/bookings.js';
+import { releaseUnpaid, sendRefunds } from './modules/payments.js';
+import { sendReminders } from './modules/reminders.js';
 
-const SWEEP_EVERY_MS = 5 * 60_000;
+const SWEEP_EVERY_MS = 60_000;
 
 async function main() {
   const config = loadConfig();
   const app = await buildApp(config);
 
+  const { payments, sms } = app.context;
+  const chores: Record<string, () => Promise<number>> = {
+    'unpaid bookings released': () => releaseUnpaid(app.prisma),
+    'refunds made': () => sendRefunds(app.prisma, payments, app.log),
+    'past bookings completed': () => completePastBookings(app.prisma, config.TIMEZONE),
+    'reminders sent': () => sendReminders(app.prisma, config, sms, app.log),
+  };
+  let busy = false;
   const sweep = async () => {
-    try {
-      const count = await completePastBookings(app.prisma, config.TIMEZONE);
-      if (count > 0) app.log.info({ count }, 'past bookings completed');
-    } catch (err) {
-      app.log.error({ err }, 'could not complete past bookings');
+    if (busy) return; // a slow gateway must not pile up runs
+    busy = true;
+    for (const [what, chore] of Object.entries(chores)) {
+      try {
+        const count = await chore();
+        if (count > 0) app.log.info({ count }, what);
+      } catch (err) {
+        app.log.error({ err }, `not done: ${what}`);
+      }
     }
+    busy = false;
   };
   const timer = setInterval(sweep, SWEEP_EVERY_MS);
-  await sweep();
+  void sweep();
 
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.once(signal, () => {

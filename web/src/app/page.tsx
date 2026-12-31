@@ -10,9 +10,9 @@ import { Court } from '@/components/court';
 import { DayStrip } from '@/components/day-strip';
 import { Empty, Problem, Segmented, Skeleton } from '@/components/ui';
 import { useLang } from '@/lib/i18n';
-import { PLACES } from '@/lib/places';
+import { settings } from '@/lib/settings';
 import { addDays, isDate, venueNow } from '@/lib/time';
-import type { SearchResult, Sport } from '@/lib/types';
+import type { Place, SearchResult, Sport } from '@/lib/types';
 
 const VenueMap = dynamic(() => import('@/components/map'), { ssr: false });
 const SHOWN = 5;
@@ -26,7 +26,7 @@ export default function Page() {
 }
 
 function Search() {
-  const { t, lang, sport: sportName, money, num, error: text } = useLang();
+  const { t, fill, sport: sportName, money, num, error: text } = useLang();
   const router = useRouter();
   const params = useSearchParams();
   const [onMap, setOnMap] = useState(false);
@@ -38,8 +38,10 @@ function Search() {
   const duration = Number(params.get('duration')) || 60;
   const sort = params.get('sort') ?? 'distance';
   const near = /^(-?\d+\.\d+),(-?\d+\.\d+)$/.exec(params.get('at') ?? '');
-  const city = PLACES.find((p) => p.id === params.get('city')) ?? PLACES[0];
-  const at = near ? { lat: Number(near[1]), lng: Number(near[2]) } : city;
+  const places = useSWR<{ places: Place[] }>('/places', { revalidateOnFocus: false });
+  const cities = places.data?.places ?? [];
+  const city = cities.find((p) => p.name === params.get('city')) ?? cities[0];
+  const at = near ? { lat: Number(near[1]), lng: Number(near[2]) } : (city ?? settings().mapCenter);
 
   /** The filters live in the address, so a search can be shared and Back works. */
   const set = (next: Record<string, string | null>) => {
@@ -52,11 +54,12 @@ function Search() {
   const sport = sports.data?.sports.find((s) => s.slug === params.get('sport')) ?? sports.data?.sports[0];
   const search = useSWR<{ results: SearchResult[] }>(
     sport &&
+      (near || places.data) &&
       `/search?sportId=${sport.id}&lat=${at.lat}&lng=${at.lng}&date=${date}&durationMinutes=${duration}&sort=${sort}`,
     { keepPreviousData: true },
   );
   const results = search.data?.results;
-  const failure = sports.error ?? search.error;
+  const failure = sports.error ?? places.error ?? search.error;
 
   const locate = () => {
     setGeo('busy');
@@ -96,14 +99,13 @@ function Search() {
             <select
               aria-label={t.where}
               className="control font-medium"
-              value={near ? 'near' : city.id}
+              value={near ? 'near' : (city?.name ?? '')}
               onChange={(e) => (e.target.value === 'near' ? locate() : set({ city: e.target.value, at: null }))}
             >
               <option value="near">{t.nearMe}</option>
-              {PLACES.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p[lang]}
-                </option>
+              {cities.length === 0 && <option value="">{t.mapCenter}</option>}
+              {cities.map((p) => (
+                <option key={p.name}>{p.name}</option>
               ))}
             </select>
             <button type="button" onClick={locate} disabled={geo === 'busy'} aria-label={t.nearMe} title={t.nearMe} className="btn btn-plain px-3">
@@ -141,7 +143,7 @@ function Search() {
       </div>
 
       {failure ? (
-        <Problem onRetry={() => void (sports.error ? sports.mutate() : search.mutate())}>{text(failure)}</Problem>
+        <Problem onRetry={() => void (sports.error ? sports.mutate() : places.error ? places.mutate() : search.mutate())}>{text(failure)}</Problem>
       ) : !results ? (
         <Skeleton className="h-44" />
       ) : results.length === 0 ? (
@@ -159,8 +161,8 @@ function Search() {
               id: r.venue.id,
               lat: r.venue.lat,
               lng: r.venue.lng,
-              label: money(r.minPricePerHour),
-              title: `${r.venue.name}, ${money(r.minPricePerHour)}`,
+              label: money(r.minPrice),
+              title: `${r.venue.name}, ${money(r.minPrice)}`,
               href: link(r.venue.id),
             }))}
           />
@@ -191,7 +193,7 @@ function Search() {
                     </p>
                   </div>
                   <p className="font-bold whitespace-nowrap">
-                    {money(r.minPricePerHour)} <span className="font-normal text-muted">{t.perHour}</span>
+                    {fill(t.fromPrice, { sum: money(r.minPrice) })}
                   </p>
                 </div>
                 <div className="mt-4 space-y-3">
