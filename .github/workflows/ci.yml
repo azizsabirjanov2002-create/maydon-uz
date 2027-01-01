@@ -46,6 +46,8 @@ jobs:
 
   browser:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     services: *postgres
     env:
       DATABASE_URL: postgresql://maydon:maydon@localhost:5432/maydon
@@ -91,6 +93,13 @@ jobs:
           path: |
             e2e/shots
             e2e/test-results
+      - name: Keep the pictures in a branch (temporary, while the design is checked)
+        if: always() && github.ref == 'refs/heads/next'
+        run: |
+          mkdir /tmp/shots && cd /tmp/shots && cp "$GITHUB_WORKSPACE"/e2e/shots/* .
+          find "$GITHUB_WORKSPACE/e2e/test-results" -name '*failed*.png' | while read -r f; do cp "$f" "failed-$(basename "$(dirname "$f")")-$(basename "$f")"; done
+          git init -q -b shots && git add . && git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "Pictures from ${GITHUB_SHA}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" shots
 
   # What a newcomer does: copy .env.example, fill it in, start everything with one command.
   docker:

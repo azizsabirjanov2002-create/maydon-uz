@@ -8,7 +8,7 @@ import type { Config } from '../config.js';
 import { audit } from '../shared/audit.js';
 import { requireRole } from '../shared/auth.js';
 import { Errors } from '../shared/errors.js';
-import type { AccountValues, PaymentProvider, PaymentService } from '../shared/payments.js';
+import type { AccountValues, PaymentKind, PaymentProvider, PaymentService } from '../shared/payments.js';
 import { formatDate, formatTime } from '../shared/time.js';
 import { idParam } from '../shared/validation.js';
 
@@ -35,10 +35,16 @@ function unseal(config: Config, row: PaymentAccount): AccountValues {
   }
 }
 
+/** The service that this account is with. Nothing when this installation does not offer it any more. */
+export const kindOf = (service: PaymentService, account: { provider: string }): PaymentKind | undefined =>
+  service.kinds.find((k) => k.name === account.provider);
+
 /** The provider, working with this account. Null means the one account of the installation. */
 export async function openProvider(config: Config, service: PaymentService, account: PaymentAccount | null): Promise<PaymentProvider> {
-  if (!account) return service.open();
-  return service.open({ ...(account.details as AccountValues), ...unseal(config, account) });
+  if (!account) return service.kinds[0]!.open();
+  const kind = kindOf(service, account);
+  if (!kind) throw new Error(`account ${account.id} is with ${account.provider}, which is not in PAYMENTS any more`);
+  return kind.open({ ...(account.details as AccountValues), ...unseal(config, account) });
 }
 
 /** Where this owner is paid now. */
@@ -76,16 +82,20 @@ export async function accountRoutes(app: FastifyInstance, { config, payments: se
   if (!service?.perOwner) return;
   app.addHook('preHandler', requireRole('OWNER'));
 
-  const Values = z.object(
-    Object.fromEntries(service.accountFields.map((f) => [f.name, z.string().trim().min(1).max(500)])),
-  );
-  const ConnectBody = z.object({ values: Values, password: z.string().max(200) });
+  const valuesOf = (kind: PaymentKind) =>
+    z.object(Object.fromEntries(kind.accountFields.map((f) => [f.name, z.string().trim().min(1).max(500)])));
+  const ConnectBody = z.object({
+    /** May be left out where there is nothing to choose from */
+    service: z.enum(service.kinds.map((k) => k.name) as [string, ...string[]]).default(service.kinds[0]!.name),
+    values: z.record(z.string(), z.unknown()),
+    password: z.string().max(200),
+  });
   const DisconnectBody = z.object({ password: z.string().max(200) });
   // Guessing the password here must be as slow as guessing it at the door
   const limited = { config: { rateLimit: { max: config.AUTH_RATE_LIMIT_PER_MINUTE, timeWindow: '1 minute' } } };
 
   const present = (account: PaymentAccount | null) =>
-    account && { details: account.details, notifyUrl: notifyUrl(config, account), connectedAt: account.createdAt };
+    account && { service: account.provider, details: account.details, notifyUrl: notifyUrl(config, account), connectedAt: account.createdAt };
 
   /** An open session is not enough to send the money elsewhere. */
   async function checkPassword(ownerId: number, password: string) {
@@ -96,27 +106,28 @@ export async function accountRoutes(app: FastifyInstance, { config, payments: se
     tx.$queryRaw`SELECT id FROM owners WHERE id = ${ownerId} FOR UPDATE`;
 
   app.get('/payment-account', async (req) => ({
-    fields: service.accountFields,
-    guide: service.guide,
+    services: service.kinds.map(({ name, title, accountFields: fields, guide }) => ({ name, title, fields, guide })),
     account: present(await currentAccount(prisma, req.user.sub)),
   }));
 
   /** Connects an account, or replaces the one that is there. */
   app.put('/payment-account', limited, async (req) => {
     const ownerId = req.user.sub;
-    const { values, password } = ConnectBody.parse(req.body);
-    await checkPassword(ownerId, password);
+    const body = ConnectBody.parse(req.body);
+    const kind = service.kinds.find((k) => k.name === body.service)!;
+    const values = z.object({ values: valuesOf(kind) }).parse({ values: body.values }).values as AccountValues;
+    await checkPassword(ownerId, body.password);
 
     let provider: PaymentProvider;
     try {
-      provider = await service.open(values as AccountValues);
+      provider = await kind.open(values);
       await provider.check?.();
     } catch (err) {
       req.log.warn({ ownerId, reason: err instanceof Error ? err.name : 'unknown' }, 'payment account refused');
       throw Errors.accountRefused();
     }
     const part = (secret: boolean) =>
-      Object.fromEntries(service.accountFields.filter((f) => f.secret === secret).map((f) => [f.name, values[f.name]!]));
+      Object.fromEntries(kind.accountFields.filter((f) => f.secret === secret).map((f) => [f.name, values[f.name]!]));
     const details = part(false);
 
     const account = await prisma.$transaction(async (tx) => {
@@ -168,9 +179,8 @@ export async function accountRoutes(app: FastifyInstance, { config, payments: se
   // ── Money the owner has to give back by hand ─────────────
 
   app.get('/refunds', async (req) => {
-    if (!service.manualRefunds) return { refunds: [] };
     const rows = await prisma.payment.findMany({
-      where: { status: 'REFUND_PENDING', account: { ownerId: req.user.sub } },
+      where: { status: 'REFUND_PENDING', refundByHand: true, account: { ownerId: req.user.sub } },
       orderBy: { updatedAt: 'asc' },
       include: { booking: { include: { field: { include: { venue: true } }, user: true } } },
     });
@@ -193,7 +203,7 @@ export async function accountRoutes(app: FastifyInstance, { config, payments: se
     const ownerId = req.user.sub;
     await prisma.$transaction(async (tx) => {
       const { count } = await tx.payment.updateMany({
-        where: { id, status: 'REFUND_PENDING', account: { ownerId } },
+        where: { id, status: 'REFUND_PENDING', refundByHand: true, account: { ownerId } },
         data: { status: 'REFUNDED' },
       });
       if (count === 0) throw Errors.notFound('Refund');

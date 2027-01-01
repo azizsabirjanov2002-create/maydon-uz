@@ -108,10 +108,31 @@ export interface Me {
   fullName: string | null;
   isPhoneVerified: boolean | null;
 }
-export interface PaymentAccount {
+export interface PaymentKind {
+  name: string;
+  title: string;
   fields: { name: string; label: Record<string, string>; secret: boolean }[];
   guide: Record<string, string> | null;
-  account: { details: Record<string, string>; notifyUrl: string; connectedAt: string } | null;
+}
+export interface PaymentAccount {
+  services: PaymentKind[];
+  account: { service: string; details: Record<string, string>; notifyUrl: string; connectedAt: string } | null;
+}
+export interface Tariff {
+  monthly: number;
+  percent: number;
+}
+export interface Bill {
+  id: number;
+  /** YYYY-MM */
+  month: string;
+  monthlyFee: number;
+  venues: number;
+  percent: number;
+  bookings: number;
+  turnover: number;
+  amount: number;
+  status: 'OPEN' | 'PAID' | 'CANCELLED';
 }
 export interface Refund {
   id: number;

@@ -56,6 +56,21 @@ test('an owner adds a venue, a moderator approves it, and the day fills up', asy
   await request.getByRole('button', { name: 'Approve' }).click();
   await expect(request).toHaveCount(0);
 
+  // The service is free until the moderator says otherwise, and the owner sees it
+  const fee = page.getByRole('region', { name: 'Fee for the service' });
+  await page.goto('/owner/bills');
+  await expect(fee.getByText('The service is free for you now.')).toBeVisible();
+  await admin.getByRole('link', { name: 'Bills' }).filter({ visible: true }).click();
+  const mine = admin.getByRole('region', { name: 'Who pays' }).getByRole('listitem').filter({ hasText: venue });
+  await expect(mine.getByText('Free', { exact: true })).toBeVisible();
+  await mine.getByRole('button', { name: /^Charge from/ }).click();
+  await expect(mine.getByText(/^First month with a fee/)).toBeVisible();
+  await page.reload();
+  await expect(fee.getByText(/^First month with a fee/)).toBeVisible();
+  await expect(page.getByText('No bills yet')).toBeVisible();
+  await mine.getByRole('button', { name: 'Make free' }).click();
+  await expect(mine.getByText('Free', { exact: true })).toBeVisible();
+
   // A player can find it now
   await admin.goto(`/?date=${tomorrow()}`);
   await expect(admin.getByRole('heading', { name: venue })).toBeVisible();
@@ -74,6 +89,12 @@ test('an owner adds a venue, a moderator approves it, and the day fills up', asy
   await page.getByRole('link', { name: 'Payments' }).filter({ visible: true }).click();
   await expect(page.getByRole('heading', { name: 'Payments' })).toBeVisible();
   await look(page, info, 'owner-payments');
+  // Each service asks for things of its own
+  await page.getByText('Click', { exact: true }).click();
+  await expect(page.getByLabel('Merchant user ID')).toBeVisible();
+  await expect(page.getByLabel('Shop number')).toHaveCount(0);
+  await look(page, info, 'owner-payments-click');
+  await page.getByText('Test', { exact: true }).click();
   await page.getByLabel('Shop number').fill('arena-1');
   await page.getByLabel('Secret key').fill('my-secret-key');
   await page.getByLabel('Your password on this site').fill('not my password');

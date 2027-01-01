@@ -1,8 +1,10 @@
-import { resolve } from 'node:path';
+import { basename, extname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Config } from '../config.js';
+import * as click from '../providers/click.js';
 import * as payme from '../providers/payme.js';
 import * as test from '../providers/test.js';
+import * as uzum from '../providers/uzum.js';
 
 export interface Checkout {
   /** Our number of the payment. Send it as the idempotency key if the provider takes one. */
@@ -48,6 +50,12 @@ export interface News {
   reply?: { type: string; body: string };
 }
 
+/** Thrown by refund() when the service will not do it, so the seller has to give the money back. */
+export class RefundByHand extends Error {
+  /** What is looked at, so a module of your own can throw any error that has it */
+  readonly byHand = true;
+}
+
 /** Implement this to take real money, see docs/PAYMENTS.md */
 export interface PaymentProvider {
   /** Short and stable: it is stored with every payment. */
@@ -61,9 +69,15 @@ export interface PaymentProvider {
   ): Promise<News | null>;
   /**
    * Gives the whole amount back. May be called again for the same payment after an error.
-   * Left out where only the seller can do it: export `manualRefunds = true` then.
+   * Left out where only the seller can do it, and throws RefundByHand where it turns out so.
+   * Export `manualRefunds = true` in both cases.
    */
-  refund?(payment: { paymentId: number; reference: string; amount: number }): Promise<void>;
+  refund?(payment: { paymentId: number; reference: string; amount: number; data: unknown }): Promise<void>;
+  /**
+   * Asks how a payment ended, in case a notification got lost. Left out where the service
+   * repeats its notifications until they arrive.
+   */
+  ask?(payment: { paymentId: number; reference: string; amount: number }): Promise<'PAID' | 'FAILED' | null>;
   /** Called when an owner connects an account. Throws when the service does not accept it. */
   check?(): Promise<void>;
 }
@@ -83,46 +97,86 @@ export type AccountValues = Record<string, string>;
 export interface PaymentModule {
   /** `account` is there when every owner has an account of their own. */
   default: (config: Config, env: NodeJS.ProcessEnv, account?: AccountValues) => PaymentProvider | Promise<PaymentProvider>;
+  /** What the provider calls itself. Needed when it differs from the name of the file. */
+  name?: string;
+  /** What people call the service */
+  title?: string;
+  /** Throws when the settings of this installation do not suit the service */
+  validate?: (config: Config, env: NodeJS.ProcessEnv) => void;
   /** Needed for PAYMENT_ACCOUNTS=owners */
   accountFields?: AccountField[];
   /** What the owner has to do at the service, next to the address for notifications */
   guide?: ByLanguage;
+  /** Some refunds, or all of them, have to be made by the seller */
   manualRefunds?: boolean;
+}
+
+/** One service that players can pay through */
+export interface PaymentKind {
+  name: string;
+  title: string;
+  accountFields: AccountField[];
+  guide: ByLanguage | null;
+  open(account?: AccountValues): Promise<PaymentProvider>;
 }
 
 /** How this installation takes money online. */
 export interface PaymentService {
   /** Every owner is paid on an account of their own. Otherwise one account takes everything. */
   perOwner: boolean;
-  manualRefunds: boolean;
-  accountFields: AccountField[];
-  guide: ByLanguage | null;
-  open(account?: AccountValues): Promise<PaymentProvider>;
+  /** The services an owner can choose from. Just one where a single account takes everything. */
+  kinds: PaymentKind[];
 }
 
-const BUILT_IN: Record<string, PaymentModule> = { test, payme };
+const BUILT_IN: Record<string, PaymentModule> = { test, payme, click, uzum };
 
-export function paymentService(config: Config, module: PaymentModule, env: NodeJS.ProcessEnv = process.env): PaymentService {
+/** `modules` by the name that the setting PAYMENTS has for them */
+export function paymentService(
+  config: Config,
+  modules: Record<string, PaymentModule>,
+  env: NodeJS.ProcessEnv = process.env,
+): PaymentService {
   const perOwner = config.PAYMENT_ACCOUNTS === 'owners';
-  const fail = (why: string) => new Error(`Invalid configuration:\n  PAYMENTS: ${config.PAYMENTS} ${why}`);
-  if (typeof module.default !== 'function') throw fail('has no default export that creates a provider');
-  if (perOwner && !module.accountFields?.length) throw fail('has no accountFields, so owners cannot connect their accounts');
-  if (!perOwner && module.manualRefunds) {
-    throw fail('cannot give money back by itself, so it needs PAYMENT_ACCOUNTS=owners');
-  }
-  return {
-    perOwner,
-    manualRefunds: module.manualRefunds ?? false,
-    accountFields: module.accountFields ?? [],
-    guide: module.guide ?? null,
-    open: async (account) => module.default(config, env, account),
-  };
+  const invalid = (why: string) => new Error(`Invalid configuration:\n  PAYMENTS: ${why}`);
+  const entries = Object.entries(modules);
+  if (!perOwner && entries.length > 1) throw invalid('takes one service, or several with PAYMENT_ACCOUNTS=owners');
+
+  const kinds = entries.map(([key, module]): PaymentKind => {
+    const fail = (why: string) => invalid(`${key} ${why}`);
+    if (typeof module.default !== 'function') throw fail('has no default export that creates a provider');
+    if (perOwner && !module.accountFields?.length) throw fail('has no accountFields, so owners cannot connect their accounts');
+    if (!perOwner && module.manualRefunds) {
+      throw fail('cannot always give money back by itself, so it needs PAYMENT_ACCOUNTS=owners');
+    }
+    try {
+      module.validate?.(config, env);
+    } catch (err) {
+      throw fail((err as Error).message);
+    }
+    const name = module.name ?? basename(key, extname(key));
+    return {
+      name,
+      title: module.title ?? name,
+      accountFields: module.accountFields ?? [],
+      guide: module.guide ?? null,
+      async open(account) {
+        const provider = await module.default(config, env, account);
+        // Accounts are found again by this name
+        if (perOwner && provider.name !== name) throw fail(`calls itself ${provider.name}: add export const name = '${provider.name}'`);
+        return provider;
+      },
+    };
+  });
+  if (new Set(kinds.map((k) => k.name)).size < kinds.length) throw invalid('names the same service twice');
+  return { perOwner, kinds };
 }
 
-/** PAYMENTS is off, the name of a built-in provider, or the path of a module. */
+/** PAYMENTS is off, or names built-in providers and paths of modules. */
 export async function loadPayments(config: Config): Promise<PaymentService | null> {
-  if (config.PAYMENTS === 'off') return null;
-  const module =
-    BUILT_IN[config.PAYMENTS] ?? ((await import(pathToFileURL(resolve(config.PAYMENTS)).href)) as PaymentModule);
-  return paymentService(config, module);
+  if (config.PAYMENTS.length === 0) return null;
+  const modules: Record<string, PaymentModule> = {};
+  for (const key of config.PAYMENTS) {
+    modules[key] = BUILT_IN[key] ?? ((await import(pathToFileURL(resolve(key)).href)) as PaymentModule);
+  }
+  return paymentService(config, modules);
 }

@@ -55,9 +55,10 @@ An error has a stable code to act on, and a message for developers:
 | `PUT /owner/fields/:id/prices` | Other prices for some hours: `rules` with `days`, `from`, `to`, `pricePerHour` |
 | `GET`, `POST /owner/fields/:id/blackouts`, `DELETE /owner/blackouts/:id` | Close a field for a while |
 | `GET /owner/bookings` | Bookings, by `date` |
-| `GET`, `PUT /owner/payment-account` | The owner's account for online payments, with `PAYMENT_ACCOUNTS=owners`: `values` and the owner's `password`. Secret values are never returned |
+| `GET`, `PUT /owner/payment-account` | The owner's account for online payments, with `PAYMENT_ACCOUNTS=owners`: `service` where there are several, its `values`, and the owner's `password`. Secret values are never returned |
 | `POST /owner/payment-account/disconnect` | Back to paying at the venue: `password` |
 | `GET /owner/refunds`, `POST /owner/refunds/:id/done` | Money the owner has to give back by hand |
+| `GET /owner/service-fee` | What the owner pays for the service, and the bills |
 | `POST /owner/bookings` | Write in a guest: `guestName`, `guestPhone`. `weeks` repeats it weekly. If some weeks are taken, the answer is `SERIES_CONFLICT` with the `dates`, and `skipTaken: true` books the others |
 | `POST /owner/bookings/:id/no-show` | The guest did not come |
 | `GET /owner/dashboard` | Totals |
@@ -69,6 +70,9 @@ An error has a stable code to act on, and a message for developers:
 | `GET /admin/moderation`, `POST /admin/moderation/:id/decision` | Review queue: `APPROVED`, `NEEDS_REVISION` or `REJECTED`, with a `note` |
 | `GET /admin/venues`, `POST /admin/venues/:id/visibility` | Hide or show a venue |
 | `GET /admin/bookings`, `GET /admin/stats` | Overview |
+| `GET /admin/service-fee` | The fee, who pays it, and the open bills |
+| `PUT /admin/owners/:id/service-fee` | The first month an owner pays for: `from` as `YYYY-MM`, or `null` for free |
+| `POST /admin/bills/:id/paid`, `/admin/bills/:id/cancel` | The money has come, or the bill is written off |
 | `POST /admin/sports`, `PATCH /admin/sports/:id` | Sports, with `names` like `{"en": "Padel"}` |
 
 ## Payment services

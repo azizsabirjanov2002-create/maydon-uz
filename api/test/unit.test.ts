@@ -149,7 +149,7 @@ test('a payment provider can come from a file, and a wrong file is explained', a
   try {
     const good = join(dir, 'good.mjs');
     writeFileSync(good, "export default (config) => ({ name: 'mine-' + config.CURRENCY });");
-    assert.equal((await (await loadPayments(loadConfig({ ...env, PAYMENTS: good })))!.open()).name, 'mine-EUR');
+    assert.equal((await (await loadPayments(loadConfig({ ...env, PAYMENTS: good })))!.kinds[0]!.open()).name, 'mine-EUR');
     const bad = join(dir, 'bad.mjs');
     writeFileSync(bad, 'export const nothing = 1;');
     await assert.rejects(loadPayments(loadConfig({ ...env, PAYMENTS: bad })), /no default export/);
@@ -163,6 +163,23 @@ test('a payment provider can come from a file, and a wrong file is explained', a
   assert.equal(await loadPayments(loadConfig(env)), null);
   // Payme cannot give money back by itself, so somebody has to be there to do it
   await assert.rejects(loadPayments(loadConfig({ ...env, CURRENCY: 'UZS', PAYMENTS: 'payme' })), /PAYMENT_ACCOUNTS=owners/);
+});
+
+test('several payment services side by side, and what each of them needs', async () => {
+  const owners = { ...env, CURRENCY: 'UZS', PAYMENT_ACCOUNTS: 'owners', ENCRYPTION_KEY: 'x'.repeat(32) };
+  const load = (over: object) => loadPayments(loadConfig({ ...owners, ...over }));
+  assert.deepEqual((await load({ PAYMENTS: 'payme, click,payme' }))!.kinds.map((k) => k.title), ['Payme', 'Click']);
+  await assert.rejects(loadPayments(loadConfig({ ...env, PAYMENTS: 'test,click' })), /PAYMENT_ACCOUNTS=owners/);
+  await assert.rejects(load({ PAYMENTS: 'click', CURRENCY: 'EUR' }), /click takes Uzbek sums/);
+  await assert.rejects(load({ PAYMENTS: 'uzum' }), /UZUM_API_URL/);
+  assert.throws(() => loadConfig({ ...env, NODE_ENV: 'production', SMS_PROVIDER: 'webhook', SMS_WEBHOOK_URL: 'https://x', PAYMENTS: 'payme,test' }), /test confirms bookings without any money/);
+});
+
+test('the service is free unless the settings say otherwise', () => {
+  const free = loadConfig(env);
+  assert.deepEqual([free.SERVICE_FEE_MONTHLY, free.SERVICE_FEE_PERCENT], [0, 0]);
+  assert.throws(() => loadConfig({ ...env, SERVICE_FEE_PERCENT: '5' }), /SERVICE_FEE_DETAILS/);
+  assert.equal(loadConfig({ ...env, SERVICE_FEE_PERCENT: '2.5', SERVICE_FEE_DETAILS: 'IBAN' }).SERVICE_FEE_PERCENT, 2.5);
 });
 
 test('the link to Payme is the one from its documentation', async () => {

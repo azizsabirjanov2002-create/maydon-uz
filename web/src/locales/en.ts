@@ -52,6 +52,10 @@ const text = {
   keyHint: 'We encrypt it and never show it again.', yourPassword: 'Your password on this site', yourPasswordHint: 'So that nobody else can send your money elsewhere.', notifyAddress: 'Address for notifications',
   copy: 'Copy', copied: 'Copied', toRefund: 'Give back to players', toRefundText: 'These bookings were cancelled in time. Return the money at your payment service.',
   refundDone: 'Returned', refundDue: '{sum} will be returned',
+  payService: 'Payment service', payServiceGone: 'This site no longer works with the service that you connected. Players pay at the venue until you connect another.',
+  bills: 'Bills', feeTitle: 'Fee for the service', feeMonthly: '{sum} a month for each venue', feePercent: '{n}% of the games that players booked here and played', feeFree: 'The service is free for you now.', feeFrom: 'First month with a fee: {month}', feeOwnerText: 'We write a bill after each month. Money from players comes to you in full and is not part of it.', feeHowToPay: 'How to pay',
+  billVenues: 'Venues: {n}', billGames: 'Games: {n}, {sum}', billOpen: 'To pay', billPaid: 'Paid', billCancelled: 'Written off', noBills: 'No bills yet',
+  feeAdminText: 'Owners pay you as you told them in the settings. Mark a bill as paid when the money has come.', openBills: 'Waiting for payment', noOpenBills: 'No bills are waiting', markPaid: 'Money received', writeOff: 'Write off', billSure: 'This cannot be undone.', feeOwners: 'Who pays', feeFreeShort: 'Free', feeStart: 'Charge from {month}', feeStop: 'Make free',
   loading: 'Loading…', retry: 'Try again', wrongRole: 'This page is for another kind of account.', notFound: 'Page not found',
   days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
   errors: {

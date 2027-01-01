@@ -35,6 +35,7 @@ A venue that takes bookings by phone and keeps them in a notebook can give one h
 
 **Moderators**
 - Check new and edited venues before players see them
+- Can charge owners for the service by the month or by a share of the games. Off by default
 
 ## Fits your place
 
@@ -119,9 +120,9 @@ The API works on its own, so you can put your own site, chat bot or mobile app i
 
 ## Status
 
-Version 0.3, new and not yet used by a real venue. What is missing today:
+Version 0.4, new and not yet used by a real venue. What is missing today:
 
-- **Payment services:** there is a module for Payme (Uzbekistan), written from its documentation and not yet tried with a real cashbox. Others need a [small module](docs/PAYMENTS.md)
+- **Payment services:** there are modules for Payme, Click and Uzum (Uzbekistan), written from their documentation and not yet tried with a real contract. Others need a [small module](docs/PAYMENTS.md)
 - **SMS:** passing messages to a gateway is tested with a stand-in, not with a real company
 - **Real phones:** every screen is checked in a browser at four phone sizes, not on devices
 - **Photos:** owners paste links to pictures, there is no upload

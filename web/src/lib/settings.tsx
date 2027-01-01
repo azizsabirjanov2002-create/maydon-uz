@@ -14,6 +14,8 @@ export interface Settings {
   languages: string[];
   mapCenter: { lat: number; lng: number };
   payment: { perOwner: boolean; required: boolean; depositPercent: number; holdMinutes: number } | null;
+  /** Owners may have to pay for the service */
+  serviceFee: boolean;
 }
 
 let current: Settings | undefined;

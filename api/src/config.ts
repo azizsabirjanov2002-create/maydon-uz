@@ -71,8 +71,11 @@ const EnvSchema = z
     SMS_WEBHOOK_URL: z.string().default(''),
     SMS_WEBHOOK_TOKEN: z.string().default(''),
 
-    /** off, test, payme, or the path of a module with your provider, see docs/PAYMENTS.md */
-    PAYMENTS: z.string().trim().min(1).default('off'),
+    /** off, or test, payme, click, uzum and paths of modules with your provider, see docs/PAYMENTS.md */
+    PAYMENTS: z
+      .string()
+      .default('off')
+      .transform((v) => (v.trim() === 'off' ? [] : [...new Set(list(v))])),
     /** shared: one account takes all the money. owners: every owner connects their own. */
     PAYMENT_ACCOUNTS: z.enum(['shared', 'owners']).default('shared'),
     /** Locks the keys of the owners in the database */
@@ -80,6 +83,12 @@ const EnvSchema = z
     PAYMENT_REQUIRED: flag,
     DEPOSIT_PERCENT: z.coerce.number().int().min(1).max(100).default(100),
     PAYMENT_HOLD_MINUTES: z.coerce.number().int().min(5).max(120).default(15),
+
+    /** What owners pay you for the service, see docs/PAYMENTS.md. Zero and zero: nothing. */
+    SERVICE_FEE_MONTHLY: z.coerce.number().int().min(0).max(2_000_000_000).default(0),
+    SERVICE_FEE_PERCENT: z.coerce.number().min(0).max(100).default(0),
+    /** How to pay it, shown to the owners */
+    SERVICE_FEE_DETAILS: z.string().trim().max(1000).default(''),
 
     MAX_ACTIVE_BOOKINGS_PER_USER: z.coerce.number().int().min(1).default(3),
     MIN_LEAD_MINUTES: z.coerce.number().int().min(0).default(30),
@@ -94,22 +103,25 @@ const EnvSchema = z
         message: 'console prints codes to the log and is not allowed in production',
       });
     }
-    if (env.NODE_ENV === 'production' && env.PAYMENTS === 'test') {
+    if (env.NODE_ENV === 'production' && env.PAYMENTS.includes('test')) {
       ctx.addIssue({
         code: 'custom',
         path: ['PAYMENTS'],
         message: 'test confirms bookings without any money and is not allowed in production',
       });
     }
-    if (env.PAYMENT_REQUIRED && env.PAYMENTS === 'off') {
+    if (env.PAYMENT_REQUIRED && env.PAYMENTS.length === 0) {
       ctx.addIssue({ code: 'custom', path: ['PAYMENT_REQUIRED'], message: 'needs a payment provider in PAYMENTS' });
     }
-    if (env.PAYMENTS !== 'off' && env.PAYMENT_ACCOUNTS === 'owners' && !env.ENCRYPTION_KEY) {
+    if (env.PAYMENTS.length > 0 && env.PAYMENT_ACCOUNTS === 'owners' && !env.ENCRYPTION_KEY) {
       ctx.addIssue({
         code: 'custom',
         path: ['ENCRYPTION_KEY'],
         message: 'is required with PAYMENT_ACCOUNTS=owners, try: openssl rand -hex 32',
       });
+    }
+    if ((env.SERVICE_FEE_MONTHLY > 0 || env.SERVICE_FEE_PERCENT > 0) && !env.SERVICE_FEE_DETAILS) {
+      ctx.addIssue({ code: 'custom', path: ['SERVICE_FEE_DETAILS'], message: 'is required with a fee: tell the owners how to pay it' });
     }
     if (env.SMS_PROVIDER === 'webhook' && !z.string().url().safeParse(env.SMS_WEBHOOK_URL).success) {
       ctx.addIssue({ code: 'custom', path: ['SMS_WEBHOOK_URL'], message: 'must be a URL when SMS_PROVIDER=webhook' });

@@ -9,6 +9,7 @@ import { adminRoutes } from './modules/admin.js';
 import { authRoutes } from './modules/auth.js';
 import { bookingRoutes } from './modules/bookings.js';
 import { catalogRoutes } from './modules/catalog.js';
+import { adminFeeRoutes, ownerFeeRoutes } from './modules/fees.js';
 import { paymentRoutes } from './modules/payments.js';
 import { ownerRoutes } from './modules/owner.js';
 import { prismaPlugin } from './plugins/prisma.js';
@@ -88,7 +89,9 @@ export async function buildApp(config: Config, overrides: Partial<Omit<AppContex
       await v1.register((r) => paymentRoutes(r, context), { prefix: '/payments' });
       await v1.register((r) => ownerRoutes(r, context), { prefix: '/owner' });
       await v1.register((r) => accountRoutes(r, context), { prefix: '/owner' });
+      await v1.register((r) => ownerFeeRoutes(r, context), { prefix: '/owner' });
       await v1.register((r) => adminRoutes(r, context), { prefix: '/admin' });
+      await v1.register((r) => adminFeeRoutes(r, context), { prefix: '/admin' });
     },
     { prefix: '/api/v1' },
   );

@@ -12,7 +12,7 @@ export const uz: Locale = {
   // Browsers often lack Uzbek dates: Chrome shows "M12 31"
   date: (at, { weekday, day, year }) => {
     const month = MONTHS[at.getUTCMonth()]!;
-    if (!day) return month;
+    if (!day) return year ? `${at.getUTCFullYear()}-yil ${month}` : month;
     const text = `${year ? `${at.getUTCFullYear()}-yil ` : ''}${at.getUTCDate()}-${month}`;
     if (!weekday) return text;
     return `${(weekday === 'short' ? SHORT_DAYS : DAYS)[at.getUTCDay()]}, ${text}`;
@@ -69,6 +69,10 @@ export const uz: Locale = {
     keyHint: 'Kalitni shifrlaymiz va boshqa koʻrsatmaymiz.', yourPassword: 'Bu saytdagi parolingiz', yourPasswordHint: 'Pulingizni boshqa birov oʻz kassasiga yoʻnaltira olmasligi uchun.', notifyAddress: 'Xabarnomalar manzili',
     copy: 'Nusxa olish', copied: 'Nusxa olindi', toRefund: 'Oʻyinchilarga qaytarish', toRefundText: 'Bu bronlar oʻz vaqtida bekor qilingan. Pulni toʻlov xizmatingizda qaytaring.',
     refundDone: 'Qaytarildi', refundDue: '{sum} qaytariladi',
+    payService: 'Toʻlov xizmati', payServiceGone: 'Sayt siz ulagan xizmat bilan endi ishlamaydi. Boshqasini ulaguningizcha oʻyinchilar joyida toʻlaydi.',
+    bills: 'Hisoblar', feeTitle: 'Xizmat haqi', feeMonthly: 'har bir maydon uchun oyiga {sum}', feePercent: 'oʻyinchilar shu yerda band qilib oʻynagan oʻyinlarning {n}%', feeFree: 'Hozir xizmat siz uchun bepul.', feeFrom: 'Birinchi pullik oy: {month}', feeOwnerText: 'Hisob har oy tugagach yoziladi. Oʻyinchilarning puli sizga toʻliq tushadi, xizmat haqi unga kirmaydi.', feeHowToPay: 'Qanday toʻlash kerak',
+    billVenues: 'Maydonlar: {n}', billGames: 'Oʻyinlar: {n}, {sum}', billOpen: 'Toʻlash kerak', billPaid: 'Toʻlangan', billCancelled: 'Hisobdan chiqarilgan', noBills: 'Hozircha hisoblar yoʻq',
+    feeAdminText: 'Egalar sozlamalarda koʻrsatilganidek toʻlaydi. Pul kelgach, hisobni belgilang.', openBills: 'Toʻlov kutilmoqda', noOpenBills: 'Toʻlanmagan hisob yoʻq', markPaid: 'Pul keldi', writeOff: 'Hisobdan chiqarish', billSure: 'Buni ortga qaytarib boʻlmaydi.', feeOwners: 'Kim toʻlaydi', feeFreeShort: 'Bepul', feeStart: 'Shu oydan pullik qilish: {month}', feeStop: 'Bepul qilish',
     loading: 'Yuklanmoqda…', retry: 'Qayta urinish', wrongRole: 'Bu boʻlim boshqa turdagi akkaunt uchun.', notFound: 'Sahifa topilmadi',
     days: ['Du', 'Se', 'Cho', 'Pa', 'Ju', 'Sha', 'Ya'],
     errors: {

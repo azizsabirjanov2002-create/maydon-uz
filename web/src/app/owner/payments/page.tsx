@@ -4,11 +4,11 @@ import { Check, Copy } from 'lucide-react';
 import { type FormEvent, useState } from 'react';
 import useSWR from 'swr';
 import { Guard } from '@/components/guard';
-import { Dialog, Labelled, Problem, Skeleton, TextInput } from '@/components/ui';
+import { Dialog, Labelled, Problem, Segmented, Skeleton, TextInput } from '@/components/ui';
 import { api } from '@/lib/api';
 import { useLang } from '@/lib/i18n';
 import { showPhone } from '@/lib/phone';
-import type { PaymentAccount, Refund } from '@/lib/types';
+import type { PaymentAccount, PaymentKind, Refund } from '@/lib/types';
 
 export default function Page() {
   return <Guard role="OWNER">{() => <Payments />}</Guard>;
@@ -24,16 +24,18 @@ function Payments() {
   if (!data) return <Skeleton className="h-48" />;
   const { account } = data;
   const inMyLanguage = (texts: Record<string, string>) => texts[lang] ?? texts.en ?? '';
-  const guide = data.guide && inMyLanguage(data.guide);
+  // Empty where the service of this account is not offered any more
+  const kind = data.services.find((s) => s.name === account?.service);
+  const guide = kind?.guide && inMyLanguage(kind.guide);
 
   return (
     <div className="mx-auto max-w-2xl">
       <h1 className="mb-2 text-2xl font-extrabold tracking-tight">{t.payments}</h1>
-      <p className="mb-5 max-w-xl text-muted">{account ? t.payConnectedText : t.payConnectText}</p>
+      <p className="mb-5 max-w-xl text-muted">{account && !kind ? t.payServiceGone : account ? t.payConnectedText : t.payConnectText}</p>
 
       <Refunds />
 
-      {account && !editing ? (
+      {account && kind && !editing ? (
         <section aria-label={t.payAccount} className="card p-4 sm:p-5">
           <h2 className="flex items-center gap-2.5 text-lg font-bold">
             <span className="grid size-7 shrink-0 place-items-center rounded-full bg-ball">
@@ -42,7 +44,13 @@ function Payments() {
             {t.payConnected}
           </h2>
           <dl className="mt-3 grid gap-x-4 sm:grid-cols-[auto_1fr] sm:gap-y-1">
-            {data.fields.map((f) => (
+            {data.services.length > 1 && (
+              <>
+                <dt className="text-muted">{t.payService}</dt>
+                <dd className="mb-2 font-medium sm:mb-0">{kind.title}</dd>
+              </>
+            )}
+            {kind.fields.map((f) => (
               <div key={f.name} className="contents">
                 <dt className="text-muted">{inMyLanguage(f.label)}</dt>
                 <dd className="mb-2 min-w-0 font-medium wrap-anywhere sm:mb-0">{f.secret ? t.keyHidden : account.details[f.name]}</dd>
@@ -68,7 +76,7 @@ function Payments() {
         <ConnectForm
           data={data}
           label={inMyLanguage}
-          onCancel={account ? () => setEditing(false) : undefined}
+          onCancel={account && kind ? () => setEditing(false) : undefined}
           onDone={() => {
             setEditing(false);
             void mutate();
@@ -103,6 +111,9 @@ function ConnectForm({
   const { t, error: text } = useLang();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<unknown>();
+  const [picked, setPicked] = useState(data.account?.service);
+  const kind: PaymentKind = data.services.find((s) => s.name === picked) ?? data.services[0]!;
+  const saved = data.account?.service === kind.name ? data.account.details : {};
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
@@ -110,7 +121,8 @@ function ConnectForm({
     setProblem(undefined);
     try {
       await api('/owner/payment-account', 'PUT', {
-        values: Object.fromEntries(data.fields.map((f) => [f.name, String(form.get(`account-${f.name}`))])),
+        service: kind.name,
+        values: Object.fromEntries(kind.fields.map((f) => [f.name, String(form.get(`account-${f.name}`))])),
         password: String(form.get('password')),
       });
       onDone();
@@ -123,14 +135,22 @@ function ConnectForm({
     <form onSubmit={submit} className="card space-y-4 p-4 sm:p-5">
       <h2 className="text-lg font-bold">{data.account ? t.payReplace : t.payConnect}</h2>
       {data.account && <p className="text-muted">{t.payReplaceText}</p>}
-      {data.fields.map((f) => (
+      {data.services.length > 1 && (
+        <Segmented
+          label={t.payService}
+          value={kind.name}
+          onChange={setPicked}
+          options={data.services.map((s) => ({ value: s.name, label: s.title }))}
+        />
+      )}
+      {kind.fields.map((f) => (
         <TextInput
-          key={f.name}
+          key={`${kind.name}-${f.name}`}
           label={label(f.label)}
           name={`account-${f.name}`}
           type={f.secret ? 'password' : 'text'}
           hint={f.secret ? t.keyHint : undefined}
-          defaultValue={f.secret ? '' : data.account?.details[f.name]}
+          defaultValue={f.secret ? '' : saved[f.name]}
           // This is not the password of this site, so browsers should neither fill nor save it
           autoComplete={f.secret ? 'new-password' : 'off'}
           spellCheck={false}

@@ -77,6 +77,33 @@ test.beforeAll(async ({ playwright, browser }, info) => {
   await send('post', '/owner/bookings', { fieldId, date: tomorrow(), startTime: '14:00', durationMinutes: 60, guestName: 'Команда ветеранов «Динамо Самарканд»', weeks: 4 }, owner);
 });
 
+/** Bills appear once a month, so the pictures get made-up ones. */
+const bill = { monthlyFee: 200_000, percent: 2.5, venues: 2, bookings: 148, turnover: 185_000_000, amount: 5_025_000, settledAt: null };
+const month = (shift: number) => {
+  const [y, m] = tomorrow().split('-').map(Number) as [number, number];
+  return new Date(Date.UTC(y, m - 1 + shift, 1)).toISOString().slice(0, 7);
+};
+const tariff = { monthly: 200_000, percent: 2.5 };
+const ownerBills = {
+  tariff, from: month(-3), details: 'ООО «Майдон Сервис», счёт 1234, в назначении укажите свой телефон',
+  bills: [
+    { ...bill, id: 3, month: month(-1), status: 'OPEN' },
+    { ...bill, id: 2, month: month(-2), status: 'PAID' },
+    { ...bill, id: 1, month: month(-3), status: 'CANCELLED' },
+  ],
+};
+const who = (id: number, fullName: string) => ({ id, fullName, phone: '+998901234567' });
+const adminBills = {
+  tariff, thisMonth: month(0),
+  owners: [
+    { ...who(1, 'Абдурахмонова Мухаббатхон'), from: month(-3), venues: [VENUE, 'Chorsu Arena'] },
+    { ...who(2, 'Dilshod Karimov'), from: null, venues: ['Dilshod Sport'] },
+  ],
+  bills: [{ ...bill, id: 3, month: month(-1), status: 'OPEN', owner: who(1, 'Абдурахмонова Мухаббатхон') }],
+};
+const answer = (page: Page, path: string, json: object) =>
+  page.route(`**/api/v1${path}`, (route) => route.fulfill({ headers: { 'access-control-allow-origin': '*' }, json }));
+
 /** What is wrong with the page as it stands. Runs in the browser. */
 function faults(): string[] {
   const found: string[] = [];
@@ -232,6 +259,16 @@ test.describe('phones', () => {
         await o.getByRole('button', { name: t.close, exact: true }).click();
         await o.getByRole('button', { name: t.payDisconnect }).click();
         await fits(o, 'owner-payments-leave');
+        await o.goto('/owner/payments');
+        await o.getByRole('button', { name: t.payReplace }).click();
+        await o.getByText('Uzum Bank', { exact: true }).click();
+        await fits(o, 'owner-payments-uzum');
+        await o.getByText('Click', { exact: true }).click();
+        await fits(o, 'owner-payments-click');
+        await answer(o, '/owner/service-fee', ownerBills);
+        await o.goto('/owner/bills');
+        await expect(o.getByText(t.feeHowToPay)).toBeVisible();
+        await fits(o, 'owner-bills');
         await o.context().close();
 
         // ── The moderator
@@ -239,6 +276,12 @@ test.describe('phones', () => {
         await m.goto('/admin');
         await expect(m.getByRole('button', { name: t.approve }).first()).toBeVisible();
         await fits(m, 'moderation');
+        await answer(m, '/admin/service-fee', adminBills);
+        await m.goto('/admin/bills');
+        await expect(m.getByRole('button', { name: t.writeOff })).toBeVisible();
+        await fits(m, 'bills');
+        await m.getByRole('button', { name: t.markPaid }).click();
+        await fits(m, 'bill-paid');
         await m.context().close();
       });
     }

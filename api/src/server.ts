@@ -3,7 +3,8 @@ import { buildApp } from './app.js';
 import { loadConfig } from './config.js';
 import { forgetKeys } from './modules/accounts.js';
 import { completePastBookings } from './modules/bookings.js';
-import { releaseUnpaid, sendRefunds } from './modules/payments.js';
+import { writeBills } from './modules/fees.js';
+import { askAboutPayments, releaseUnpaid, sendRefunds } from './modules/payments.js';
 import { sendReminders } from './modules/reminders.js';
 
 const SWEEP_EVERY_MS = 60_000;
@@ -14,10 +15,12 @@ async function main() {
 
   const { payments, sms } = app.context;
   const chores: Record<string, () => Promise<number>> = {
+    'lost payment news found': () => askAboutPayments(app.prisma, config, payments, app.log),
     'unpaid bookings released': () => releaseUnpaid(app.prisma),
     'refunds made': () => sendRefunds(app.prisma, config, payments, app.log),
     'old payment keys erased': () => forgetKeys(app.prisma),
     'past bookings completed': () => completePastBookings(app.prisma, config.TIMEZONE),
+    'bills written': () => writeBills(app.prisma, config),
     'reminders sent': () => sendReminders(app.prisma, config, sms, app.log),
   };
   let busy = false;

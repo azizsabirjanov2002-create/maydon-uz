@@ -24,6 +24,12 @@ enum BookingStatus {
   NO_SHOW
 }
 
+enum BillStatus {
+  OPEN
+  PAID
+  CANCELLED
+}
+
 enum PaymentStatus {
   PENDING
   PAID
@@ -108,6 +114,9 @@ model Owner {
   venues             Venue[]
   moderationRequests ModerationRequest[]
   paymentAccounts    PaymentAccount[]
+  /// The first month this owner pays for the service. Empty: free
+  feeFrom            DateTime?           @map("fee_from") @db.Date
+  bills              ServiceBill[]
 
   @@map("owners")
 }
@@ -251,6 +260,28 @@ model Booking {
 
 /// An owner's account at the payment service. A replaced one stays until its last
 /// payment is settled, so late notifications and refunds still find their keys.
+/// What an owner owes for the service for one month. Written once, after the month has ended
+model ServiceBill {
+  id         Int        @id @default(autoincrement())
+  ownerId    Int        @map("owner_id")
+  /// The first day of the month
+  month      DateTime   @db.Date
+  monthlyFee Int        @map("monthly_fee")
+  venues     Int
+  percent    Float
+  bookings   Int
+  turnover   BigInt
+  amount     BigInt
+  status     BillStatus @default(OPEN)
+  settledAt  DateTime?  @map("settled_at") @db.Timestamptz(3)
+  createdAt  DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  owner      Owner      @relation(fields: [ownerId], references: [id])
+
+  @@unique([ownerId, month])
+  @@index([status])
+  @@map("service_bills")
+}
+
 model PaymentAccount {
   id        Int       @id @default(autoincrement())
   ownerId   Int       @map("owner_id")
@@ -273,23 +304,25 @@ model PaymentAccount {
 
 /// Money taken online for a booking. A new attempt is a new row.
 model Payment {
-  id        Int             @id @default(autoincrement())
-  bookingId Int             @map("booking_id")
-  provider  String          @db.VarChar(50)
+  id           Int             @id @default(autoincrement())
+  bookingId    Int             @map("booking_id")
+  provider     String          @db.VarChar(50)
   /// The owner's account it goes to. Null when one account takes everything
-  accountId Int?            @map("account_id")
+  accountId    Int?            @map("account_id")
   /// The provider's own number of this payment
-  reference String?         @db.VarChar(200)
+  reference    String?         @db.VarChar(200)
   /// Where the player pays
-  url       String?         @db.VarChar(2000)
-  amount    Int
+  url          String?         @db.VarChar(2000)
+  amount       Int
   /// Whatever the provider has to remember about it
-  data      Json?
-  status    PaymentStatus   @default(PENDING)
-  createdAt DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
-  booking   Booking         @relation(fields: [bookingId], references: [id], onDelete: Cascade)
-  account   PaymentAccount? @relation(fields: [accountId], references: [id])
+  data         Json?
+  status       PaymentStatus   @default(PENDING)
+  /// The service will not give the money back, so the owner has to
+  refundByHand Boolean         @default(false) @map("refund_by_hand")
+  createdAt    DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+  booking      Booking         @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  account      PaymentAccount? @relation(fields: [accountId], references: [id])
 
   /// Two owners' services may give out the same number. Without an account, the
   /// migration keeps numbers unique for each provider.
