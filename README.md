@@ -127,6 +127,10 @@ Version 0.2, new and not yet used by a real venue. What is missing today:
 
 Planned next: a waiting list for busy hours, photo upload, more languages. Ideas, bug reports and translations are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Who maintains it
+
+[Aziz Sabirjanov](https://github.com/azizsabirjanov2002-create) started Maydon and maintains it. Report a problem or suggest an idea in the [issues](https://github.com/azizsabirjanov2002-create/maydon-uz/issues).
+
 ## Licence
 
 [MIT](LICENSE). Use it, change it and build on it, also commercially, as long as you keep the copyright notice. The libraries listed below keep their own licences.

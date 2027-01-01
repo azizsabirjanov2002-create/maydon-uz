@@ -57,6 +57,10 @@ docker compose up --build
 
 Настройки для Узбекистана, свой домен, SMS-шлюз и [онлайн-оплата](docs/PAYMENTS.md) описаны в [docs/CONFIGURATION.md](docs/CONFIGURATION.md) (на английском). Запуск без Docker описан в [английском описании](README.md).
 
+## Кто ведёт проект
+
+Проект ведёт [Aziz Sabirjanov](https://github.com/azizsabirjanov2002-create). О проблемах и идеях пишите в раздел [Issues](https://github.com/azizsabirjanov2002-create/maydon-uz/issues).
+
 ## Лицензия
 
 [MIT](LICENSE). Код можно брать, менять и использовать в своих проектах, в том числе платных, если сохранить строку об авторе. У использованных библиотек лицензии свои.
