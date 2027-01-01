@@ -100,6 +100,7 @@ function ServiceFee() {
 
       <section aria-label={t.feeOwners} className="card p-4 sm:p-5">
         <h2 className="text-lg font-bold">{t.feeOwners}</h2>
+        <p className="mt-1 text-muted">{fill(t.feeStartText, { month: month(first) })}</p>
         <ul className="mt-3 divide-y divide-line border-t border-line">
           {data.owners.map((o) => (
             <li key={o.id} className="flex flex-wrap items-center justify-between gap-3 py-4">
@@ -114,7 +115,7 @@ function ServiceFee() {
                 className="btn btn-plain"
                 onClick={() => run(`/admin/owners/${o.id}/service-fee`, 'PUT', { from: o.from ? null : first })}
               >
-                {o.from ? t.feeStop : fill(t.feeStart, { month: month(first) })}
+                {o.from ? t.feeStop : t.feeStart}
               </button>
             </li>
           ))}

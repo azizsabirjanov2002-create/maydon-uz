@@ -63,7 +63,7 @@ test('an owner adds a venue, a moderator approves it, and the day fills up', asy
   await admin.getByRole('link', { name: 'Bills' }).filter({ visible: true }).click();
   const mine = admin.getByRole('region', { name: 'Who pays' }).getByRole('listitem').filter({ hasText: venue });
   await expect(mine.getByText('Free', { exact: true })).toBeVisible();
-  await mine.getByRole('button', { name: /^Charge from/ }).click();
+  await mine.getByRole('button', { name: 'Charge', exact: true }).click();
   await expect(mine.getByText(/^First month with a fee/)).toBeVisible();
   await page.reload();
   await expect(fee.getByText(/^First month with a fee/)).toBeVisible();

@@ -18,7 +18,7 @@ import { askService, needsSums, tiyinIn } from '../shared/uzs.js';
  * Notifications carry no signature, so they are only a reason to ask Uzum how the payment stands.
  * Written from the documentation. Not tried with a real terminal yet.
  */
-export const title = 'Uzum Bank';
+export const title = 'Uzum';
 export const manualRefunds = true;
 
 /** The documentation does not say where the API lives: Uzum tells it to its partners. */

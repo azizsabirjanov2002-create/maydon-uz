@@ -261,7 +261,7 @@ test.describe('phones', () => {
         await fits(o, 'owner-payments-leave');
         await o.goto('/owner/payments');
         await o.getByRole('button', { name: t.payReplace }).click();
-        await o.getByText('Uzum Bank', { exact: true }).click();
+        await o.getByText('Uzum', { exact: true }).click();
         await fits(o, 'owner-payments-uzum');
         await o.getByText('Click', { exact: true }).click();
         await fits(o, 'owner-payments-click');
