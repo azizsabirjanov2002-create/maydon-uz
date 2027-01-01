@@ -3,7 +3,7 @@ import type { ActorRole, Prisma } from '@prisma/client';
 export function audit(
   tx: Prisma.TransactionClient,
   entry: {
-    entityType: 'venue' | 'booking' | 'payment' | 'payment_account';
+    entityType: 'owner' | 'venue' | 'booking' | 'payment' | 'payment_account' | 'service_bill';
     entityId: number;
     action: string;
     actorRole: ActorRole;

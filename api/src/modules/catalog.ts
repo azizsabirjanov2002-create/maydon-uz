@@ -8,6 +8,7 @@ import { priceOf, rulesOf } from '../shared/prices.js';
 import { blackoutOnDate, distanceKm, freeStarts } from '../shared/slots.js';
 import { addDays, dayOfWeek, daysBetween, formatTime, toDbDate, toLocal } from '../shared/time.js';
 import { DateString, Duration, idParam } from '../shared/validation.js';
+import { tariffOf } from './fees.js';
 import { takesOnline } from './payments.js';
 
 const MAX_RADIUS_M = 20_000;
@@ -65,6 +66,8 @@ export async function catalogRoutes(app: FastifyInstance, { config, payments }: 
       depositPercent: config.DEPOSIT_PERCENT,
       holdMinutes: config.PAYMENT_HOLD_MINUTES,
     },
+    /** Do owners pay for the service here? */
+    serviceFee: tariffOf(config) !== null,
   }));
 
   /** Cities that have venues, the busiest first, each with the middle of its venues. */

@@ -54,6 +54,8 @@ export class TestPaymentProvider implements PaymentProvider {
   }
 }
 
+export const title = 'Test';
+
 export const accountFields: AccountField[] = [
   { name: 'shop', label: { en: 'Shop number', ru: 'Номер магазина', uz: 'Doʻkon raqami' }, secret: false },
   { name: 'key', label: { en: 'Secret key', ru: 'Секретный ключ', uz: 'Maxfiy kalit' }, secret: true },

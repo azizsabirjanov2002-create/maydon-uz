@@ -54,13 +54,17 @@ One installation serves one time zone and one currency.
 | Setting | Default | |
 | --- | --- | --- |
 | `SMS_PROVIDER` | `console` | `webhook` sends for real, see [SMS.md](SMS.md) |
-| `PAYMENTS` | `off` | `test`, `payme`, or the path of your provider, see [PAYMENTS.md](PAYMENTS.md) |
+| `PAYMENTS` | `off` | `test`, `payme`, `click`, `uzum`, or the path of your provider, see [PAYMENTS.md](PAYMENTS.md). With `owners` several, separated by commas |
 | `PAYMENT_ACCOUNTS` | `shared` | `owners`: every owner is paid on an account of their own |
 | `ENCRYPTION_KEY` | required with `owners` | 32 characters or more. Locks the keys of the owners. Keep a copy of it |
-| `PAYME_CHECKOUT_URL` | the real one | Only for the sandbox of Payme |
+| `UZUM_API_URL` | required with `uzum` | Address of the Checkout API, from Uzum Bank |
+| `PAYME_CHECKOUT_URL`, `CLICK_API_URL` | the real ones | Only for tests |
 | `PAYMENT_REQUIRED` | `false` | `true` takes away the choice to pay at the venue, where the venue can be paid online |
 | `DEPOSIT_PERCENT` | `100` | How much of the price is paid online |
 | `PAYMENT_HOLD_MINUTES` | `15` | How long an unpaid booking keeps its time |
+| `SERVICE_FEE_MONTHLY` | `0`, off | What an owner pays you each month for a venue, see [Service fee](PAYMENTS.md#service-fee) |
+| `SERVICE_FEE_PERCENT` | `0`, off | The same as a share of the games booked online |
+| `SERVICE_FEE_DETAILS` | required with a fee | How to pay you, shown to the owners |
 
 ## Server
 

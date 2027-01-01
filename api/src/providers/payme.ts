@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import type { Config } from '../config.js';
+import { needsSums, tiyinIn } from '../shared/uzs.js';
 import type {
   AccountField,
   AccountValues,
@@ -17,7 +18,9 @@ import type {
  * Payme asks before it takes money, and only the seller can give it back, in the Payme cabinet.
  * Written from the documentation. Not tried with a real cashbox yet.
  */
+export const title = 'Payme';
 export const manualRefunds = true;
+export const validate = needsSums;
 
 export const accountFields: AccountField[] = [
   { name: 'merchantId', label: { en: 'Cashbox ID', ru: 'ID кассы', uz: 'Kassa ID raqami' }, secret: false },
@@ -92,7 +95,7 @@ export class PaymeProvider implements PaymentProvider {
     private readonly checkoutUrl = 'https://checkout.paycom.uz',
   ) {
     this.login = Buffer.from(`Basic ${Buffer.from(`Paycom:${key}`).toString('base64')}`);
-    this.tiyin = 10 ** (2 - currencyDecimals);
+    this.tiyin = tiyinIn(currencyDecimals);
   }
 
   async createCheckout(c: Checkout) {
@@ -273,7 +276,6 @@ export class PaymeProvider implements PaymentProvider {
 }
 
 export default function create(config: Config, env: NodeJS.ProcessEnv, account?: AccountValues): PaymentProvider {
-  if (config.CURRENCY !== 'UZS' || config.CURRENCY_DECIMALS > 2) throw new Error('Payme takes Uzbek sums: set CURRENCY=UZS');
   // PAYME_CHECKOUT_URL is for the sandbox of Payme
   return new PaymeProvider(account!.merchantId!, account!.key!, config.CURRENCY_DECIMALS, env.PAYME_CHECKOUT_URL || undefined);
 }

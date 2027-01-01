@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, test } from 'node:test';
@@ -11,10 +11,13 @@ import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { forgetKeys } from '../src/modules/accounts.js';
 import { completePastBookings } from '../src/modules/bookings.js';
-import { sendRefunds } from '../src/modules/payments.js';
+import { monthStart, writeBills } from '../src/modules/fees.js';
+import { askAboutPayments, sendRefunds } from '../src/modules/payments.js';
 import { sendReminders } from '../src/modules/reminders.js';
+import * as click from '../src/providers/click.js';
 import * as payme from '../src/providers/payme.js';
 import { TestPaymentProvider, accountFields as testFields } from '../src/providers/test.js';
+import * as uzum from '../src/providers/uzum.js';
 import { paymentService, type PaymentProvider } from '../src/shared/payments.js';
 import { WebhookSmsProvider } from '../src/shared/sms.js';
 import { addDays, toDbDate, toLocal } from '../src/shared/time.js';
@@ -415,6 +418,7 @@ test('the web app learns about the installation, and cities come from the venues
     languages: ['uz', 'ru', 'en'],
     mapCenter: { lat: 39.65, lng: 66.97 },
     payment: null,
+    serviceFee: false,
   });
   const second = await call('POST', '/owner/venues', { ...venueBody, city: ' samarkand ', lat: 39.67, lng: 66.99 }, owner);
   assert.equal(second.status, 201);
@@ -510,7 +514,7 @@ test('reminders: once, in time, in the right language, and again after a failure
 test('online payment: deposit, hold, confirmation, refunds, and no way to fake it', async (t) => {
   const provider = new TestPaymentProvider('http://web', 'secret');
   const paid = loadConfig({ ...env, PAYMENTS: 'test', DEPOSIT_PERCENT: '30', MAX_ACTIVE_BOOKINGS_PER_USER: '50' });
-  const shop = await buildApp(paid, { sms, payments: paymentService(paid, { default: () => provider }) });
+  const shop = await buildApp(paid, { sms, payments: paymentService(paid, { test: { default: () => provider } }) });
   t.after(() => shop.close());
   const id = await newField({ pricePerHour: 100_001 });
   const user = await newUser();
@@ -587,6 +591,7 @@ test('online payment: deposit, hold, confirmation, refunds, and no way to fake i
   assert.equal(provider.refunded.length, before + 1);
 
   // A refund that fails is not forgotten
+  await app.prisma.field.update({ where: { id }, data: { cancellationPolicy: 'SOFT' } });
   const f = await book('18:00');
   await press(f.body.payment.url, 'paid');
   const refund = provider.refund.bind(provider);
@@ -607,7 +612,7 @@ test('every owner is paid on an account of their own, and nobody else can touch 
   const opened: { key?: string; refunded: string[] }[] = [];
   let refused = false;
   const own = loadConfig({ ...env, PAYMENTS: 'test', PAYMENT_ACCOUNTS: 'owners', ENCRYPTION_KEY: 'k'.repeat(32), PAYMENT_REQUIRED: 'true', MAX_ACTIVE_BOOKINGS_PER_USER: '50' });
-  const service = paymentService(own, {
+  const service = paymentService(own, { test: {
     accountFields: testFields,
     default: (_config, _env, account) => {
       const provider: PaymentProvider = new TestPaymentProvider('http://web', account!.key!);
@@ -618,7 +623,7 @@ test('every owner is paid on an account of their own, and nobody else can touch 
         check: async () => { if (refused) throw new Error(`no such key ${account!.key}`); },
       });
     },
-  });
+  } });
   const lines: string[] = [];
   const shop = await buildApp({ ...own, NODE_ENV: 'development' }, { sms, payments: service, log: { write: (line) => void lines.push(line) } });
   t.after(() => shop.close());
@@ -720,7 +725,7 @@ test('every owner is paid on an account of their own, and nobody else can touch 
 test('Payme: both scenarios of its sandbox, and a refund by hand', async (t) => {
   // https://developer.help.paycom.uz/pesochnitsa/
   const own = loadConfig({ ...env, PAYMENTS: 'payme', PAYMENT_ACCOUNTS: 'owners', ENCRYPTION_KEY: 'k'.repeat(32), DEPOSIT_PERCENT: '30', MAX_ACTIVE_BOOKINGS_PER_USER: '50' });
-  const shop = await buildApp(own, { sms, payments: paymentService(own, payme, {}) });
+  const shop = await buildApp(own, { sms, payments: paymentService(own, { payme }, {}) });
   t.after(() => shop.close());
   const [ann, bob] = [await newOwner(), await newOwner()];
   const addresses: string[] = [];
@@ -843,6 +848,297 @@ test('Payme: both scenarios of its sandbox, and a refund by hand', async (t) => 
   await app.prisma.payment.update({ where: { id: row.id }, data: { data: { transactions: [{ ...tx, time: tx!.time - 20_000 }] } } });
   assert.equal(await code('PerformTransaction', { id: 't7' }), -31008);
   assert.deepEqual([(await rpc('CheckTransaction', { id: 't7' })).result.state, (await rpc('CheckTransaction', { id: 't7' })).result.reason], [-1, 4]);
+});
+
+/** A payment service on this computer. `answer` gets every request and says what comes back. */
+async function fakeService(t: { after: (fn: () => void) => void }, answer: (path: string, body: any, headers: Record<string, unknown>, method: string) => object) {
+  const server = createServer((req, res) => {
+    let raw = '';
+    req.on('data', (part) => (raw += part));
+    req.on('end', () => res.end(JSON.stringify(answer(req.url!, raw && JSON.parse(raw), req.headers, req.method!))));
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  t.after(() => void server.close());
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+test('Click: asks, takes the money, tells, and gives it back while it can', async (t) => {
+  const asked: string[] = [];
+  let reversal = { error_code: 0, error_note: '' };
+  const api = await fakeService(t, (path, _body, headers, method) => {
+    const [user, digest, time] = String(headers.auth).split(':');
+    assert.deepEqual([user, digest], ['33', createHash('sha1').update(`${time}ann-key`).digest('hex')]);
+    asked.push(`${method} ${path}`);
+    return method === 'DELETE' ? reversal : { error_code: 0, error_note: '', payment_status: 2 };
+  });
+  const own = loadConfig({ ...env, PAYMENTS: 'payme,click', PAYMENT_ACCOUNTS: 'owners', ENCRYPTION_KEY: 'k'.repeat(32), DEPOSIT_PERCENT: '30', MAX_ACTIVE_BOOKINGS_PER_USER: '50' });
+  const shop = await buildApp(own, { sms, payments: paymentService(own, { payme, click }, { CLICK_API_URL: api }) });
+  t.after(() => shop.close());
+
+  // The owner chooses the service. Each asks for things of its own
+  const ann = await newOwner();
+  const connect = (service: string, values: object) => call('PUT', '/owner/payment-account', { service, values, password: PASSWORD }, ann, shop);
+  const offer = (await call('GET', '/owner/payment-account', undefined, ann, shop)).body;
+  assert.deepEqual(offer.services.map((s: { title: string }) => s.title), ['Payme', 'Click']);
+  const values = { serviceId: '11', merchantId: '22', merchantUserId: '33', secretKey: 'ann-key' };
+  assert.equal((await connect('click', { merchantId: 'x', key: 'y' })).status, 422);
+  assert.equal((await connect('paypal', values)).status, 422);
+  const made = await connect('click', values);
+  assert.deepEqual(made.body.account.details, { serviceId: '11', merchantId: '22', merchantUserId: '33' });
+  assert.equal(made.body.account.service, 'click');
+  const address = new URL(made.body.account.notifyUrl).pathname;
+
+  const { fieldId } = await newVenueOf(ann, 'Click Arena');
+  const player = await newUser();
+  const book = async (startTime: string) => {
+    const res = await call('POST', '/bookings', booking({ fieldId, startTime, payOnline: true }), player.token, shop);
+    const page = new URL(res.body.payment.url);
+    return { id: res.body.booking.id as number, page, payment: page.searchParams.get('transaction_param')! };
+  };
+  const state = async (id: number) => (await call('GET', `/bookings/${id}`, undefined, player.token, shop)).body.booking;
+  let trans = 5000;
+  /** What Click sends, signed the way its documentation says */
+  const send = async (fields: Record<string, string>, { key = 'ann-key', json = false } = {}) => {
+    const f: Record<string, string> = { service_id: '11', click_paydoc_id: '900', amount: '30000.00', error: '0', error_note: 'Success', sign_time: '2027-01-05 10:00:00', ...fields };
+    const line = [f.click_trans_id, f.service_id, key, f.merchant_trans_id, f.action === '1' ? f.merchant_prepare_id : '', f.amount, f.action, f.sign_time].join('');
+    f.sign_string ??= createHash('md5').update(line).digest('hex');
+    const res = await shop.inject({
+      method: 'POST', url: address, payload: json ? JSON.stringify(f) : new URLSearchParams(f).toString(),
+      headers: { 'content-type': json ? 'application/json' : 'application/x-www-form-urlencoded' },
+    });
+    assert.equal(res.statusCode, 200);
+    return res.json() as { error: number; merchant_prepare_id?: number; merchant_confirm_id?: number; click_trans_id: number };
+  };
+  const prepare = (payment: string, click_trans_id: string, over: Record<string, string> = {}, how = {}) =>
+    send({ action: '0', merchant_trans_id: payment, click_trans_id, ...over }, how);
+  const complete = (payment: string, click_trans_id: string, over: Record<string, string> = {}, how = {}) =>
+    send({ action: '1', merchant_trans_id: payment, merchant_prepare_id: payment, click_trans_id, ...over }, how);
+
+  const one = await book('08:00');
+  assert.equal(one.page.origin + one.page.pathname, 'https://my.click.uz/services/pay');
+  assert.deepEqual(['service_id', 'merchant_id', 'amount'].map((k) => one.page.searchParams.get(k)), ['11', '22', '30000.00']);
+  const id = String(++trans);
+  // Refuse what is wrong
+  assert.equal((await prepare(one.payment, id, {}, { key: 'another key' })).error, -1);
+  assert.equal((await prepare(one.payment, id, { sign_string: 'short' })).error, -1);
+  assert.equal((await prepare(one.payment, id, { amount: '1000.00' })).error, -2);
+  assert.equal((await prepare(one.payment, id, { action: '7' })).error, -3);
+  assert.equal((await prepare('999999', id)).error, -5);
+  assert.equal((await complete(one.payment, id)).error, -6, 'nobody asked first');
+  assert.equal((await send({ action: '0' })).error, -8);
+  // Ask, ask again, and somebody else at the same time
+  assert.deepEqual([(await prepare(one.payment, id)).merchant_prepare_id, (await prepare(one.payment, id, {}, { json: true })).error], [Number(one.payment), 0]);
+  assert.equal((await prepare(one.payment, String(++trans))).error, -9, 'one at a time');
+  assert.equal((await complete(one.payment, id, { amount: '1.00' })).error, -2);
+  assert.equal((await state(one.id)).status, 'AWAITING_PAYMENT');
+  const both = await Promise.all([1, 2].map(() => complete(one.payment, id)));
+  assert.deepEqual(both.map((b) => b.error).sort(), [-4, 0], 'twice at once, paid once');
+  assert.deepEqual([(await state(one.id)).status, (await state(one.id)).paidAmount], ['CONFIRMED', 30_000]);
+  assert.equal((await prepare(one.payment, String(++trans))).error, -4);
+
+  // No money on the card, then another try
+  const two = await book('10:00');
+  const failed = String(++trans);
+  await prepare(two.payment, failed);
+  assert.equal((await complete(two.payment, failed, { error: '-5017' })).error, -9);
+  assert.equal((await complete(two.payment, failed)).error, -9, 'a cancelled one stays cancelled');
+  assert.equal((await state(two.id)).status, 'AWAITING_PAYMENT');
+  const second = String(++trans);
+  assert.equal((await prepare(two.payment, second)).error, 0);
+  // The money came after the time was given away: taken, and given back
+  await app.prisma.booking.update({ where: { id: two.id }, data: { expiresAt: new Date(Date.now() - 1000), status: 'CANCELLED', cancelledBy: 'SYSTEM' } });
+  assert.equal((await complete(two.payment, second, { click_paydoc_id: '901' })).error, 0);
+  assert.deepEqual(asked, ['GET /payment/status/11/901', 'DELETE /payment/reversal/11/901']);
+  assert.equal((await app.prisma.payment.findUniqueOrThrow({ where: { id: Number(two.payment) } })).status, 'REFUNDED');
+
+  // A new month has begun, and Click refuses: the owner gets it on the list
+  reversal = { error_code: -514, error_note: 'not this month' };
+  assert.deepEqual((await call('GET', '/owner/refunds', undefined, ann, shop)).body.refunds, []);
+  await call('POST', `/bookings/${one.id}/cancel`, {}, player.token, shop);
+  const due = (await call('GET', '/owner/refunds', undefined, ann, shop)).body.refunds;
+  assert.deepEqual([due.length, due[0].amount], [1, 30_000]);
+  asked.length = 0;
+  assert.equal(await sendRefunds(app.prisma, own, shop.context.payments, app.log), 0);
+  assert.deepEqual(asked, [], 'Click is not asked again');
+  assert.equal((await call('POST', `/owner/refunds/${due[0].id}/done`, {}, ann, shop)).status, 200);
+  assert.equal((await state(one.id)).refundPending, false);
+
+  // Another service: what was paid through Click still goes back through Click
+  const three = await book('12:00');
+  const last = String(++trans);
+  await prepare(three.payment, last);
+  await complete(three.payment, last, { click_paydoc_id: '902' });
+  assert.equal((await connect('payme', { merchantId: 'ann-box', key: 'ann-payme-key' })).body.account.service, 'payme');
+  const four = await call('POST', '/bookings', booking({ fieldId, startTime: '14:00', payOnline: true }), player.token, shop);
+  assert.equal(new URL(four.body.payment.url).origin, 'https://checkout.paycom.uz');
+  reversal = { error_code: 0, error_note: '' };
+  asked.length = 0;
+  await call('POST', `/bookings/${three.id}/cancel`, {}, player.token, shop);
+  assert.deepEqual(asked, ['GET /payment/status/11/902', 'DELETE /payment/reversal/11/902']);
+
+  // Payme is not offered any more: nothing breaks, people pay at the venue
+  const less = await buildApp(own, { sms, payments: paymentService(own, { click }, {}) });
+  t.after(() => less.close());
+  assert.equal((await call('POST', '/bookings', booking({ fieldId, startTime: '16:00' }), player.token, less)).body.payment, null);
+});
+
+test('Uzum: believes only what Uzum itself answers, and finds news that got lost', async (t) => {
+  interface Order { orderId: string; status: string; merchantOrderId: string; amount: number; refundedAmount: number }
+  const orders = new Map<string, Order>();
+  const refunds: string[] = [];
+  let refundCode = 0;
+  const api = await fakeService(t, (path, body, headers) => {
+    if (headers['x-terminal-id'] !== 'term-1' || headers['x-api-key'] !== 'uzum-key') return { errorCode: 3001, message: 'Terminal not found' };
+    const order = orders.get(body.orderId);
+    if (path === '/api/v1/payment/register') {
+      assert.equal(body.currency, 860);
+      assert.ok(body.sessionTimeoutSecs >= 600 && body.sessionTimeoutSecs <= 1800);
+      const orderId = randomUUID();
+      orders.set(orderId, { orderId, status: 'REGISTERED', merchantOrderId: body.orderNumber, amount: body.amount, refundedAmount: 0 });
+      return { errorCode: 0, message: 'ok', result: { orderId, paymentRedirectUrl: `https://pay.example/${orderId}` } };
+    }
+    if (!order) return { errorCode: 3005, message: 'Payment not found' };
+    if (path === '/api/v1/payment/getOrderStatus') return { errorCode: 0, message: 'ok', result: order };
+    assert.equal(path, '/api/v1/acquiring/refund');
+    if (refundCode) return { errorCode: refundCode, message: 'no' };
+    refunds.push(`${headers['x-operation-id']} ${body.amount}`);
+    Object.assign(order, { status: 'REFUNDED', refundedAmount: body.amount });
+    return { errorCode: 0, message: 'ok', result: {} };
+  });
+  const own = loadConfig({ ...env, PAYMENTS: 'uzum', PAYMENT_ACCOUNTS: 'owners', ENCRYPTION_KEY: 'k'.repeat(32), DEPOSIT_PERCENT: '30', MAX_ACTIVE_BOOKINGS_PER_USER: '50' });
+  const shop = await buildApp(own, { sms, payments: paymentService(own, { uzum }, { UZUM_API_URL: `${api}/` }) });
+  t.after(() => shop.close());
+  const ann = await newOwner();
+  const connect = (apiKey: string) => call('PUT', '/owner/payment-account', { values: { terminalId: 'term-1', apiKey }, password: PASSWORD }, ann, shop);
+  assert.equal((await connect('a wrong key')).body.error, 'PAYMENT_ACCOUNT_REFUSED');
+  const address = new URL((await connect('uzum-key')).body.account.notifyUrl).pathname;
+  const { fieldId } = await newVenueOf(ann, 'Uzum Arena');
+  const player = await newUser();
+  const book = async (startTime: string) => {
+    const res = await call('POST', '/bookings', booking({ fieldId, startTime, payOnline: true }), player.token, shop);
+    return { id: res.body.booking.id as number, order: orders.get(new URL(res.body.payment.url).pathname.slice(1))! };
+  };
+  const state = async (id: number) => (await call('GET', `/bookings/${id}`, undefined, player.token, shop)).body.booking;
+  const tell = async (orderId: string, operationState = 'SUCCESS') =>
+    (await shop.inject({ method: 'POST', url: address, payload: { orderId, operationState, operationType: 'COMPLETE', orderNumber: '1' } })).statusCode;
+
+  const one = await book('08:00');
+  assert.equal(one.order.amount, 3_000_000, 'in tiyin');
+  // Anybody can write "paid" to us. Uzum says it is not
+  assert.equal(await tell(one.order.orderId), 200);
+  assert.equal((await state(one.id)).status, 'AWAITING_PAYMENT');
+  one.order.status = 'COMPLETED';
+  one.order.amount = 100;
+  assert.equal(await tell(one.order.orderId), 400, 'another amount');
+  one.order.amount = 3_000_000;
+  assert.deepEqual([await tell(one.order.orderId), await tell(one.order.orderId)], [200, 200]);
+  assert.equal((await state(one.id)).status, 'CONFIRMED');
+  assert.equal(await tell(randomUUID()), 400);
+
+  // The notification never came
+  const two = await book('10:00');
+  two.order.status = 'COMPLETED';
+  const ask = () => askAboutPayments(app.prisma, own, shop.context.payments, app.log);
+  assert.equal(await ask(), 0, 'not yet');
+  const waited = () => app.prisma.$executeRaw`UPDATE payments SET updated_at = now() - interval '6 minutes' WHERE status = 'PENDING' AND provider = 'uzum'`;
+  await waited();
+  assert.equal(await ask(), 1);
+  assert.equal((await state(two.id)).status, 'CONFIRMED');
+  const three = await book('12:00');
+  three.order.status = 'DECLINED';
+  await waited();
+  assert.equal(await ask(), 1);
+  assert.equal((await state(three.id)).status, 'AWAITING_PAYMENT', 'the player may try again');
+
+  // Back once, with a number that stays the same
+  await call('POST', `/bookings/${one.id}/cancel`, {}, player.token, shop);
+  assert.match(refunds[0]!, /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12} 3000000$/);
+  assert.equal((await state(one.id)).refundPending, false);
+  await app.prisma.payment.updateMany({ where: { reference: one.order.orderId }, data: { status: 'REFUND_PENDING' } });
+  await sendRefunds(app.prisma, own, shop.context.payments, app.log);
+  assert.equal(refunds.length, 1, 'Uzum says it is done already');
+  // An error is tried again, "too late" is left to the owner
+  refundCode = 5000;
+  await call('POST', `/bookings/${two.id}/cancel`, {}, player.token, shop);
+  const list = async () => (await call('GET', '/owner/refunds', undefined, ann, shop)).body.refunds.length;
+  assert.equal(await list(), 0);
+  refundCode = 3022;
+  await sendRefunds(app.prisma, own, shop.context.payments, app.log);
+  assert.equal(await list(), 1);
+});
+
+test('the service fee: nobody pays until you say so, and then exactly what was agreed', async (t) => {
+  const [ann, bob] = [await newOwner(), await newOwner()];
+  const { venueId: annVenue, fieldId } = await newVenueOf(ann, 'Fee Arena');
+  await newVenueOf(bob, 'Free Arena');
+  const idOf = async (venue: number) => (await app.prisma.venue.findUniqueOrThrow({ where: { id: venue } })).ownerId;
+  const annId = await idOf(annVenue);
+  const [last, now] = [monthStart(config, -1), monthStart(config)];
+  const player = await newUser();
+  const play = (date: string, totalAmount: number, over: object = {}) =>
+    app.prisma.booking.create({
+      data: { fieldId, userId: player.id, date: toDbDate(date), startMinute: 600, endMinute: 660, bufferMinutes: 0, totalAmount, status: 'COMPLETED', ...over },
+    });
+  await play(last, 100_000);
+  await play(addDays(now, -1), 50_001);
+  await play(addDays(last, 1), 70_000, { userId: null, guestName: 'By phone' });
+  await play(addDays(last, 2), 70_000, { status: 'NO_SHOW' });
+  await play(addDays(last, 3), 70_000, { status: 'CANCELLED' });
+  await play(addDays(last, -1), 70_000);
+
+  // Off: nothing is charged, nothing can be started, nothing is shown
+  assert.equal((await call('GET', '/config')).body.serviceFee, false);
+  assert.equal((await call('PUT', `/admin/owners/${annId}/service-fee`, { from: now.slice(0, 7) }, admin)).status, 409);
+  assert.equal(await writeBills(app.prisma, config), 0);
+
+  const paid = loadConfig({ ...env, SERVICE_FEE_MONTHLY: '200000', SERVICE_FEE_PERCENT: '2.5', SERVICE_FEE_DETAILS: 'Account 123' });
+  const shop = await buildApp(paid, { sms });
+  t.after(() => shop.close());
+  const on = (method: Method, path: string, body?: object, token?: string) => call(method, path, body, token, shop);
+  assert.equal((await on('GET', '/config')).body.serviceFee, true);
+  assert.equal(await writeBills(app.prisma, paid), 0, 'a tariff alone charges nobody');
+  assert.deepEqual((await on('GET', '/owner/service-fee', undefined, ann)).body, {
+    tariff: { monthly: 200_000, percent: 2.5 }, from: null, details: 'Account 123', bills: [],
+  });
+
+  // Only a moderator decides, and never about a month that has ended
+  const start = (from: string | null, who = admin) => on('PUT', `/admin/owners/${annId}/service-fee`, { from }, who);
+  assert.equal((await start(now.slice(0, 7), ann)).status, 403);
+  assert.equal((await start(last.slice(0, 7))).status, 400);
+  assert.equal((await start('2027-13')).status, 422);
+  assert.equal((await start(now.slice(0, 7))).status, 200);
+  assert.equal(await writeBills(app.prisma, paid), 0, 'the first month has not ended');
+
+  // As if the moderator had said so a month ago. The venue is new, so the monthly fee waits
+  await app.prisma.owner.update({ where: { id: annId }, data: { feeFrom: toDbDate(last) } });
+  assert.deepEqual((await Promise.all([writeBills(app.prisma, paid), writeBills(app.prisma, paid)])).sort(), [0, 1]);
+  const [bill] = (await on('GET', '/owner/service-fee', undefined, ann)).body.bills;
+  assert.deepEqual([bill.month, bill.bookings, bill.turnover, bill.venues, bill.amount, bill.status], [last.slice(0, 7), 2, 150_001, 0, 3_750, 'OPEN']);
+  assert.deepEqual((await on('GET', '/owner/service-fee', undefined, bob)).body.bills, [], 'Bob is free');
+
+  // With a venue that was there before, and written once: a new tariff does not reach back
+  await app.prisma.serviceBill.deleteMany();
+  await app.prisma.venue.update({ where: { id: annVenue }, data: { createdAt: new Date(toDbDate(last).getTime() - 1000) } });
+  await writeBills(app.prisma, paid);
+  await writeBills(app.prisma, { ...paid, SERVICE_FEE_MONTHLY: 999_999 });
+  const open = (await on('GET', '/admin/service-fee', undefined, admin)).body;
+  assert.deepEqual(open.bills.map((b: { amount: number; owner: { id: number } }) => [b.owner.id, b.amount]), [[annId, 203_750]]);
+  assert.equal(open.owners.find((o: { id: number }) => o.id === annId).from, last.slice(0, 7));
+  assert.equal((await on('GET', '/admin/service-fee', undefined, ann)).status, 403);
+
+  // Paid, or written off. Once
+  const billId = open.bills[0].id as number;
+  assert.equal((await on('POST', `/admin/bills/${billId}/paid`, {}, ann)).status, 403);
+  assert.equal((await on('POST', `/admin/bills/${billId}/paid`, {}, admin)).status, 200);
+  assert.equal((await on('POST', `/admin/bills/${billId}/cancel`, {}, admin)).status, 404);
+  assert.deepEqual((await on('GET', '/admin/service-fee', undefined, admin)).body.bills, []);
+  assert.equal((await on('GET', '/owner/service-fee', undefined, ann)).body.bills[0].status, 'PAID');
+
+  // The fee was off when the month ended: that month stays free, also when it comes back
+  await app.prisma.serviceBill.deleteMany();
+  assert.equal(await writeBills(app.prisma, config), 0);
+  assert.equal(await writeBills(app.prisma, paid), 0);
+  assert.equal((await start(null)).body.from, null);
 });
 
 test('another country: cents, summer time and no country code', async (t) => {

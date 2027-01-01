@@ -99,7 +99,7 @@ async function seedDemo() {
       },
     },
   });
-  if (config.PAYMENTS === 'test' && config.PAYMENT_ACCOUNTS === 'owners') {
+  if (config.PAYMENTS.includes('test') && config.PAYMENT_ACCOUNTS === 'owners') {
     const row = { ownerId: owner.id, token: randomBytes(24).toString('hex') };
     await prisma.paymentAccount.create({
       data: { ...row, provider: 'test', details: { shop: 'demo' }, sealed: seal(config, row, { key: 'demo' }) },

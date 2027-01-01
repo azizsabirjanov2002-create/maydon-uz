@@ -46,7 +46,12 @@ export default defineConfig({
         COUNTRY: 'UZ',
         LANGUAGES: 'uz,ru,en',
         MAP_CENTER: '39.6547,66.9758',
-        PAYMENTS: 'test',
+        // Everything switched on, so that every screen is there to look at
+        PAYMENTS: 'test,payme,click,uzum',
+        UZUM_API_URL: 'https://uzum.example',
+        SERVICE_FEE_MONTHLY: '200000',
+        SERVICE_FEE_PERCENT: '2.5',
+        SERVICE_FEE_DETAILS: 'Maydon Service, account 1234',
         PAYMENT_ACCOUNTS: 'owners',
         API_URL: 'http://localhost:3000/api/v1',
         DEPOSIT_PERCENT: '30',

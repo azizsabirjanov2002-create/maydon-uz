@@ -1,6 +1,6 @@
 'use client';
 
-import { Building2, CalendarCheck, CalendarDays, CreditCard, LogOut, Search, ShieldCheck } from 'lucide-react';
+import { Building2, CalendarCheck, CalendarDays, CreditCard, LogOut, ReceiptText, Search, ShieldCheck } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import type { ReactNode } from 'react';
@@ -20,9 +20,15 @@ function useLinks(me: Me | null | undefined) {
       { href: '/owner', label: t.ownerDay, Icon: CalendarDays },
       { href: '/owner/venues', label: t.ownerVenues, Icon: Building2 },
       ...(settings().payment?.perOwner ? [{ href: '/owner/payments', label: t.payments, Icon: CreditCard }] : []),
+      ...(settings().serviceFee ? [{ href: '/owner/bills', label: t.bills, Icon: ReceiptText }] : []),
     ];
   }
-  if (me?.role === 'ADMIN') return [{ href: '/admin', label: t.moderation, Icon: ShieldCheck }];
+  if (me?.role === 'ADMIN') {
+    return [
+      { href: '/admin', label: t.moderation, Icon: ShieldCheck },
+      ...(settings().serviceFee ? [{ href: '/admin/bills', label: t.bills, Icon: ReceiptText }] : []),
+    ];
+  }
   return [
     { href: '/', label: t.find, Icon: Search },
     { href: '/bookings', label: t.myBookings, Icon: CalendarCheck },
@@ -43,7 +49,7 @@ function Frame({ children }: { children: ReactNode }) {
   const router = useRouter();
   const { data: me, mutate } = useMe();
   const links = useLinks(me);
-  const isOn = (href: string) => (href === '/' || href === '/owner' ? path === href : path.startsWith(href));
+  const isOn = (href: string) => (['/', '/owner', '/admin'].includes(href) ? path === href : path.startsWith(href));
 
   return (
     <>

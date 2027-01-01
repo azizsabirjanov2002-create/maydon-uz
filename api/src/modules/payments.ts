@@ -4,15 +4,18 @@ import type { AppContext } from '../app.js';
 import type { Config } from '../config.js';
 import { audit } from '../shared/audit.js';
 import { AppError, Errors } from '../shared/errors.js';
-import type { Ledger, News, PaymentRecord, PaymentService } from '../shared/payments.js';
-import { currentAccount, notifyUrl, openProvider } from './accounts.js';
+import { type Ledger, type News, type PaymentRecord, type PaymentService, RefundByHand } from '../shared/payments.js';
+import { currentAccount, kindOf, notifyUrl, openProvider } from './accounts.js';
 
 /** What the player pays online for a booking of this price. */
 export const depositOf = (config: Config, total: number) => Math.ceil((total * config.DEPOSIT_PERCENT) / 100);
 
 /** Can players pay this owner online right now? */
-export const takesOnline = async (prisma: PrismaClient, service: PaymentService | null, ownerId: number) =>
-  !!service && (!service.perOwner || (await currentAccount(prisma, ownerId)) !== null);
+export async function takesOnline(prisma: PrismaClient, service: PaymentService | null, ownerId: number): Promise<boolean> {
+  if (!service?.perOwner) return !!service;
+  const account = await currentAccount(prisma, ownerId);
+  return !!account && !!kindOf(service, account);
+}
 
 /**
  * Opens a payment for a booking that waits for one, or returns the one already open.
@@ -72,18 +75,20 @@ export function planRefunds(tx: Prisma.TransactionClient, bookingIds: number[]) 
   });
 }
 
-/** Asks the service for every planned refund. What fails stays planned and is tried again. */
+/**
+ * Asks the service for every planned refund. What fails stays planned and is tried again.
+ * What only the seller can give back goes on the owner's list.
+ */
 export async function sendRefunds(
   prisma: PrismaClient,
   config: Config,
   service: PaymentService | null,
   log: FastifyBaseLogger,
 ): Promise<number> {
-  // Where only the seller can give money back, the owner does it and says so
-  if (!service || service.manualRefunds) return 0;
+  if (!service) return 0;
   let done = 0;
   const waiting = await prisma.payment.findMany({
-    where: { status: 'REFUND_PENDING', accountId: service.perOwner ? { not: null } : null },
+    where: { status: 'REFUND_PENDING', refundByHand: false, accountId: service.perOwner ? { not: null } : null },
     include: { account: true },
     // What failed goes to the end, so one broken account does not hold up the others
     orderBy: { updatedAt: 'asc' },
@@ -96,22 +101,67 @@ export async function sendRefunds(
       done += await prisma.$transaction(
         async (tx) => {
           // The lock keeps a second server, or a parallel request, from refunding twice.
-          const [row] = await tx.$queryRaw<{ reference: string; amount: number }[]>`
-            SELECT reference, amount FROM payments
-            WHERE id = ${id} AND status = 'REFUND_PENDING' FOR UPDATE SKIP LOCKED`;
+          const [row] = await tx.$queryRaw<{ reference: string; amount: number; data: unknown }[]>`
+            SELECT reference, amount, data FROM payments
+            WHERE id = ${id} AND status = 'REFUND_PENDING' AND NOT refund_by_hand FOR UPDATE SKIP LOCKED`;
           if (!row) return 0;
-          await provider.refund!({ paymentId: id, reference: row.reference, amount: row.amount });
+          if (!provider.refund) throw new RefundByHand('only the seller can do it');
+          await provider.refund({ paymentId: id, ...row });
           await tx.payment.update({ where: { id }, data: { status: 'REFUNDED' } });
           return 1;
         },
         { timeout: 30_000 },
       );
     } catch (err) {
-      log.error({ err, paymentId: id }, 'refund failed, will try again');
-      await prisma.payment.updateMany({ where: { id, status: 'REFUND_PENDING' }, data: { updatedAt: new Date() } });
+      const refundByHand = service.perOwner && (err as { byHand?: boolean }).byHand === true;
+      if (refundByHand) log.info({ paymentId: id, why: (err as Error).message }, 'the owner has to give this money back');
+      else log.error({ err, paymentId: id }, 'refund failed, will try again');
+      await prisma.payment.updateMany({ where: { id, status: 'REFUND_PENDING' }, data: { refundByHand, updatedAt: new Date() } });
     }
   }
   return done;
+}
+
+const ASK_AFTER_MS = 5 * 60_000;
+const ASK_FOR_MS = 3 * 3_600_000;
+
+/** Asks how open payments ended, in case the notification got lost. Returns how many had news. */
+export async function askAboutPayments(
+  prisma: PrismaClient,
+  config: Config,
+  service: PaymentService | null,
+  log: FastifyBaseLogger,
+): Promise<number> {
+  if (!service) return 0;
+  const open = await prisma.payment.findMany({
+    where: {
+      status: 'PENDING',
+      reference: { not: null },
+      accountId: service.perOwner ? { not: null } : null,
+      createdAt: { gt: new Date(Date.now() - ASK_FOR_MS) },
+      updatedAt: { lt: new Date(Date.now() - ASK_AFTER_MS) },
+    },
+    include: { account: true },
+    orderBy: { updatedAt: 'asc' },
+    take: 50,
+  });
+  let news = 0;
+  for (const { id: paymentId, reference, amount, account, provider: name } of open) {
+    try {
+      const provider = await openProvider(config, service, account);
+      if (!provider.ask || provider.name !== name) continue;
+      const status = await provider.ask({ paymentId, reference: reference!, amount });
+      await prisma.payment.updateMany({ where: { id: paymentId, status: 'PENDING' }, data: { updatedAt: new Date() } });
+      if (!status) continue;
+      const mine = { provider: name, accountId: account?.id ?? null };
+      await prisma.$transaction((tx) => apply(tx, mine, { reference: reference!, status }));
+      news++;
+    } catch (err) {
+      log.error({ err, paymentId }, 'could not ask about a payment');
+      await prisma.payment.updateMany({ where: { id: paymentId, status: 'PENDING' }, data: { updatedAt: new Date() } });
+    }
+  }
+  return news;
 }
 
 /** Gives back the time of bookings that were not paid for. */
