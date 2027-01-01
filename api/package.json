@@ -1,6 +1,6 @@
 {
   "name": "maydon-booking-engine",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Self-hosted booking engine for sports venues: search, slots, double-booking protection, owner and moderation APIs.",
   "license": "MIT",
   "private": true,

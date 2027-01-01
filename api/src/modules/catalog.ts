@@ -8,6 +8,7 @@ import { priceOf, rulesOf } from '../shared/prices.js';
 import { blackoutOnDate, distanceKm, freeStarts } from '../shared/slots.js';
 import { addDays, dayOfWeek, daysBetween, formatTime, toDbDate, toLocal } from '../shared/time.js';
 import { DateString, Duration, idParam } from '../shared/validation.js';
+import { takesOnline } from './payments.js';
 
 const MAX_RADIUS_M = 20_000;
 const SLOT_STEP_MINUTES = 30;
@@ -59,6 +60,7 @@ export async function catalogRoutes(app: FastifyInstance, { config, payments }: 
     languages: config.LANGUAGES,
     mapCenter: config.MAP_CENTER,
     payment: payments && {
+      perOwner: payments.perOwner,
       required: config.PAYMENT_REQUIRED,
       depositPercent: config.DEPOSIT_PERCENT,
       holdMinutes: config.PAYMENT_HOLD_MINUTES,
@@ -195,6 +197,7 @@ export async function catalogRoutes(app: FastifyInstance, { config, payments }: 
       where: { id: idParam(req.params), status: 'APPROVED', isActive: true },
       select: {
         id: true,
+        ownerId: true,
         name: true,
         description: true,
         address: true,
@@ -211,9 +214,11 @@ export async function catalogRoutes(app: FastifyInstance, { config, payments }: 
       },
     });
     if (!venue) throw Errors.notFound('Venue');
+    const { ownerId, ...shown } = venue;
     return {
       venue: {
-        ...venue,
+        ...shown,
+        paysOnline: await takesOnline(prisma, payments, ownerId),
         fields: venue.fields.map(({ schedules, ...field }) => ({
           ...field,
           priceRules: presentRules(field),

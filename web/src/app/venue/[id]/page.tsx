@@ -75,7 +75,7 @@ function VenuePage() {
             ))}
           </ul>
         </section>
-        {field && <Picker key={field.id} venueId={venue.id} field={field} set={set} />}
+        {field && <Picker key={field.id} venueId={venue.id} paysOnline={!!venue.paysOnline} field={field} set={set} />}
       </div>
     </>
   );
@@ -117,10 +117,12 @@ function FieldCard({ field, chosen, onChoose }: { field: Field; chosen: boolean;
 
 function Picker({
   venueId,
+  paysOnline,
   field,
   set,
 }: {
   venueId: number;
+  paysOnline: boolean;
   field: Field;
   set: (next: Record<string, string | null>) => void;
 }) {
@@ -218,12 +220,10 @@ function Picker({
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
           {chosen ? (
             <p aria-live="polite" className="min-w-0 leading-snug">
-              <span className="block truncate font-semibold">
-                {day(date)}, {chosen.startTime}–{chosen.endTime}
+              <span className="block font-semibold">
+                <span className="inline-block">{day(date)},</span> <Range from={chosen.startTime} to={chosen.endTime} />
               </span>
-              <span className="text-muted">
-                {money(chosen.price)}
-              </span>
+              <span className="whitespace-nowrap text-muted">{money(chosen.price)}</span>
             </p>
           ) : (
             <p className="text-muted">{t.pickTime}</p>
@@ -237,6 +237,7 @@ function Picker({
 
       {confirming && chosen && (
         <Confirm
+          paysOnline={paysOnline}
           field={field}
           date={date}
           slot={chosen}
@@ -260,6 +261,7 @@ function Picker({
 }
 
 function Confirm(props: {
+  paysOnline: boolean;
   field: Field;
   date: string;
   slot: Slot;
@@ -272,7 +274,7 @@ function Confirm(props: {
 }) {
   const { t, day, money, fill, error: text } = useLang();
   const router = useRouter();
-  const { payment } = settings();
+  const payment = props.paysOnline ? settings().payment : null;
   const deposit = payment && props.slot.price > 0 ? Math.ceil((props.slot.price * payment.depositPercent) / 100) : 0;
   const [payOnline, setPayOnline] = useState(!!payment?.required);
   const pays = payOnline && deposit > 0;

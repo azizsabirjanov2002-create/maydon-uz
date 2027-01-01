@@ -56,6 +56,8 @@ jobs:
       CURRENCY_DECIMALS: '0'
       COUNTRY: UZ
       MAP_CENTER: 39.6547,66.9758
+      PAYMENTS: test
+      PAYMENT_ACCOUNTS: owners
       ADMIN_PHONE: '+998900000099'
     steps:
       - uses: actions/checkout@v5
@@ -66,7 +68,7 @@ jobs:
           cache-dependency-path: '*/package-lock.json'
       - name: Make secrets for this run
         run: |
-          for name in JWT_SECRET ADMIN_PASSWORD; do
+          for name in JWT_SECRET ENCRYPTION_KEY ADMIN_PASSWORD; do
             value=$(openssl rand -hex 32)
             echo "::add-mask::$value"
             echo "$name=$value" >> "$GITHUB_ENV"

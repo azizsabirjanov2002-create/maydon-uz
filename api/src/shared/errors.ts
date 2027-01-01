@@ -36,6 +36,9 @@ export const Errors = {
   bookingLimit: (max: number) =>
     new AppError(409, 'BOOKING_LIMIT', `You can have up to ${max} active bookings`),
   paymentUnavailable: () => new AppError(502, 'PAYMENT_UNAVAILABLE', 'The payment could not be opened, try again later'),
+  accountRefused: () =>
+    new AppError(422, 'PAYMENT_ACCOUNT_REFUSED', 'The payment service does not accept this account, check what you typed'),
+  passwordWrong: () => new AppError(403, 'PASSWORD_WRONG', 'The password is wrong'),
   seriesConflict: (dates: string[]) =>
     new AppError(409, 'SERIES_CONFLICT', 'Some of these days are not free', { dates }),
   cancelNotAllowed: () =>

@@ -30,6 +30,7 @@ A venue that takes bookings by phone and keeps them in a notebook can give one h
 **Venue owners**
 - See all fields side by side for the day
 - Write in phone and walk-in guests, once or every week for a whole season. They share one calendar with online bookings
+- Are paid online straight to an account of their own
 - Set opening hours, evening and weekend prices, breaks between games and cancellation notice, or close a field for a few hours
 
 **Moderators**
@@ -118,10 +119,11 @@ The API works on its own, so you can put your own site, chat bot or mobile app i
 
 ## Status
 
-Version 0.2, new and not yet used by a real venue. What is missing today:
+Version 0.3, new and not yet used by a real venue. What is missing today:
 
-- **Payment and SMS services:** the connections are ready and tested with stand-ins, but there is no ready module for a real company yet
-- **Several owners, one account:** online payments are not split between owners
+- **Payment services:** there is a module for Payme (Uzbekistan), written from its documentation and not yet tried with a real cashbox. Others need a [small module](docs/PAYMENTS.md)
+- **SMS:** passing messages to a gateway is tested with a stand-in, not with a real company
+- **Real phones:** every screen is checked in a browser at four phone sizes, not on devices
 - **Photos:** owners paste links to pictures, there is no upload
 - **Uzbek texts:** a native speaker has not checked them
 

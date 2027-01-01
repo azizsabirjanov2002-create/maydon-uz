@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { loadConfig } from '../src/config.js';
-import { loadPaymentProvider } from '../src/shared/payments.js';
+import { PaymeProvider } from '../src/providers/payme.js';
+import { loadPayments } from '../src/shared/payments.js';
 import { messagesIn } from '../src/shared/messages.js';
 import { priceOf, PriceRulesBody } from '../src/shared/prices.js';
 import { phone } from '../src/shared/validation.js';
@@ -148,14 +149,37 @@ test('a payment provider can come from a file, and a wrong file is explained', a
   try {
     const good = join(dir, 'good.mjs');
     writeFileSync(good, "export default (config) => ({ name: 'mine-' + config.CURRENCY });");
-    assert.equal((await loadPaymentProvider(loadConfig({ ...env, PAYMENTS: good })))?.name, 'mine-EUR');
+    assert.equal((await (await loadPayments(loadConfig({ ...env, PAYMENTS: good })))!.open()).name, 'mine-EUR');
     const bad = join(dir, 'bad.mjs');
     writeFileSync(bad, 'export const nothing = 1;');
-    await assert.rejects(loadPaymentProvider(loadConfig({ ...env, PAYMENTS: bad })), /no default export/);
+    await assert.rejects(loadPayments(loadConfig({ ...env, PAYMENTS: bad })), /no default export/);
+    // Owners can only connect accounts when the module says what to ask them for
+    const owners = { PAYMENT_ACCOUNTS: 'owners', ENCRYPTION_KEY: 'x'.repeat(32) };
+    await assert.rejects(loadPayments(loadConfig({ ...env, ...owners, PAYMENTS: good })), /no accountFields/);
+    assert.throws(() => loadConfig({ ...env, PAYMENTS: good, PAYMENT_ACCOUNTS: 'owners' }), /ENCRYPTION_KEY/);
   } finally {
     rmSync(dir, { recursive: true });
   }
-  assert.equal(await loadPaymentProvider(loadConfig(env)), null);
+  assert.equal(await loadPayments(loadConfig(env)), null);
+  // Payme cannot give money back by itself, so somebody has to be there to do it
+  await assert.rejects(loadPayments(loadConfig({ ...env, CURRENCY: 'UZS', PAYMENTS: 'payme' })), /PAYMENT_ACCOUNTS=owners/);
+});
+
+test('the link to Payme is the one from its documentation', async () => {
+  // https://developer.help.paycom.uz/initsializatsiya-platezhey/otpravka-cheka-po-metodu-get
+  const link = (decimals: number, amount: number) =>
+    new PaymeProvider('587f72c72cac0d162c722ae2', 'key', decimals).createCheckout({
+      paymentId: 197, amount, currency: 'UZS', currencyDecimals: decimals, description: '',
+      returnUrl: 'https://site.uz/bookings?paid=5', notifyUrl: '', expiresAt: new Date(),
+    });
+  for (const [decimals, amount] of [[0, 5], [2, 500]] as const) {
+    const url = new URL((await link(decimals, amount)).url);
+    assert.equal(url.origin, 'https://checkout.paycom.uz');
+    assert.equal(
+      Buffer.from(url.pathname.slice(1), 'base64').toString(),
+      'm=587f72c72cac0d162c722ae2;ac.payment=197;a=500;c=https://site.uz/bookings?paid=5',
+    );
+  }
 });
 
 test('messages fall back to English', () => {

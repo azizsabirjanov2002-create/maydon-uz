@@ -20,11 +20,12 @@ function TestPayment() {
   const { t, money, fill, error: text } = useLang();
   const params = useSearchParams();
   const [busy, setBusy] = useState(false);
+  const notify = /^\/payments\/webhook(\/[0-9a-f]+)?$/.exec(params.get('notify') ?? '')?.[0] ?? '/payments/webhook';
   const [problem, setProblem] = useState<unknown>();
   const answer = async (button: 'paid' | 'failed') => {
     setBusy(true);
     try {
-      await api('/payments/webhook', 'POST', { message: params.get(button) });
+      await api(notify, 'POST', { message: params.get(button) });
       const back = new URL(params.get('back') ?? '/', window.location.origin);
       const next = safeNext(back.pathname + back.search, '/bookings');
       window.location.assign(button === 'failed' ? `${next}&declined` : next);

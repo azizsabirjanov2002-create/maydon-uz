@@ -3,14 +3,15 @@ import { defineConfig } from '@playwright/test';
 /**
  * Two ways to run:
  * - on its own: starts api/ and web/ from their builds as a place in Uzbekistan. Needs DATABASE_URL
- *   (migrated and seeded with SEED_DEMO=true), JWT_SECRET, ADMIN_PHONE and ADMIN_PASSWORD.
+ *   (migrated and seeded with SEED_DEMO=true), JWT_SECRET, ENCRYPTION_KEY, ADMIN_PHONE and ADMIN_PASSWORD.
  * - with BASE_URL: looks at an installation that already runs somewhere, for a place in Germany.
  */
 const running = process.env.BASE_URL;
 
 export default defineConfig({
   testDir: 'tests',
-  testMatch: running ? 'germany.spec.ts' : ['player.spec.ts', 'owner.spec.ts'],
+  // In this order: the last one fills the demo with long names, which the pictures of the others should not show
+  testMatch: running ? 'germany.spec.ts' : ['player.spec.ts', 'owner.spec.ts', 'screens.spec.ts'],
   // Both sizes share one database, so the order must be predictable.
   workers: 1,
   fullyParallel: false,
@@ -19,6 +20,7 @@ export default defineConfig({
   reporter: [['list'], ['html', { open: 'never' }]],
   use: {
     baseURL: running ?? 'http://localhost:3001',
+    actionTimeout: 15_000,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
     // A visitor abroad must still see the venue's clock.
@@ -45,6 +47,8 @@ export default defineConfig({
         LANGUAGES: 'uz,ru,en',
         MAP_CENTER: '39.6547,66.9758',
         PAYMENTS: 'test',
+        PAYMENT_ACCOUNTS: 'owners',
+        API_URL: 'http://localhost:3000/api/v1',
         DEPOSIT_PERCENT: '30',
         SMS_PROVIDER: 'webhook',
         SMS_WEBHOOK_URL: 'http://127.0.0.1:3999',

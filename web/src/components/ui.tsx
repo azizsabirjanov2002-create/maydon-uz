@@ -65,7 +65,7 @@ export function Segmented<T extends string | number>({
         {options.map((o) => (
           <label
             key={o.value}
-            className="flex min-h-9 flex-1 cursor-pointer items-center justify-center rounded-[7px] px-3 text-center text-sm font-semibold whitespace-nowrap text-muted has-checked:bg-ink has-checked:text-white has-focus-visible:outline-3 has-focus-visible:outline-offset-2 has-focus-visible:outline-ink"
+            className="flex min-h-9 flex-1 cursor-pointer items-center justify-center rounded-[7px] px-1 text-center text-sm leading-tight font-semibold text-balance text-muted sm:px-3 sm:whitespace-nowrap has-checked:bg-ink has-checked:text-white has-focus-visible:outline-3 has-focus-visible:outline-offset-2 has-focus-visible:outline-ink"
           >
             <input
               type="radio"
@@ -131,7 +131,7 @@ export function Problem({ children, onRetry }: { children: ReactNode; onRetry?: 
 
 export function Empty({ title, text, children }: { title: string; text?: string; children?: ReactNode }) {
   return (
-    <div className="card px-6 py-12 text-center">
+    <div className="card px-4 py-12 text-center sm:px-6">
       <h2 className="text-lg font-bold">{title}</h2>
       {text && <p className="mx-auto mt-1.5 max-w-sm text-muted">{text}</p>}
       {children && <div className="mt-5 flex justify-center">{children}</div>}

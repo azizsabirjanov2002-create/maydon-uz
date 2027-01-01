@@ -1,9 +1,10 @@
 import cors from '@fastify/cors';
 import jwt from '@fastify/jwt';
 import rateLimit from '@fastify/rate-limit';
-import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyError, type FastifyInstance, type FastifyLoggerOptions } from 'fastify';
 import { ZodError } from 'zod';
 import type { Config } from './config.js';
+import { accountRoutes } from './modules/accounts.js';
 import { adminRoutes } from './modules/admin.js';
 import { authRoutes } from './modules/auth.js';
 import { bookingRoutes } from './modules/bookings.js';
@@ -12,14 +13,14 @@ import { paymentRoutes } from './modules/payments.js';
 import { ownerRoutes } from './modules/owner.js';
 import { prismaPlugin } from './plugins/prisma.js';
 import { AppError } from './shared/errors.js';
-import { loadPaymentProvider, type PaymentProvider } from './shared/payments.js';
+import { loadPayments, type PaymentService } from './shared/payments.js';
 import { createSmsProvider, type SmsProvider } from './shared/sms.js';
 
 export interface AppContext {
   config: Config;
   sms: SmsProvider;
   /** Null when this installation takes no online payments */
-  payments: PaymentProvider | null;
+  payments: PaymentService | null;
 }
 
 declare module 'fastify' {
@@ -29,15 +30,15 @@ declare module 'fastify' {
 }
 
 /** Builds the API without listening. Pass your own `sms` or `payments` to replace the configured ones. */
-export async function buildApp(config: Config, overrides: Partial<Omit<AppContext, 'config'>> = {}): Promise<FastifyInstance> {
+export async function buildApp(config: Config, overrides: Partial<Omit<AppContext, 'config'>> & { log?: FastifyLoggerOptions['stream'] } = {}): Promise<FastifyInstance> {
   const context: AppContext = {
     config,
     sms: overrides.sms ?? createSmsProvider(config),
-    payments: overrides.payments !== undefined ? overrides.payments : await loadPaymentProvider(config),
+    payments: overrides.payments !== undefined ? overrides.payments : await loadPayments(config),
   };
   const app = Fastify({
     trustProxy: config.TRUST_PROXY,
-    logger: config.NODE_ENV === 'test' ? false : { level: 'info' },
+    logger: config.NODE_ENV === 'test' ? false : { level: 'info', stream: overrides.log },
   });
 
   app.decorate('context', context);
@@ -86,6 +87,7 @@ export async function buildApp(config: Config, overrides: Partial<Omit<AppContex
       await v1.register((r) => bookingRoutes(r, context), { prefix: '/bookings' });
       await v1.register((r) => paymentRoutes(r, context), { prefix: '/payments' });
       await v1.register((r) => ownerRoutes(r, context), { prefix: '/owner' });
+      await v1.register((r) => accountRoutes(r, context), { prefix: '/owner' });
       await v1.register((r) => adminRoutes(r, context), { prefix: '/admin' });
     },
     { prefix: '/api/v1' },

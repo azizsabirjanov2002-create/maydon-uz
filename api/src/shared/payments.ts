@@ -1,7 +1,8 @@
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Config } from '../config.js';
+import * as payme from '../providers/payme.js';
+import * as test from '../providers/test.js';
 
 export interface Checkout {
   /** Our number of the payment. Send it as the idempotency key if the provider takes one. */
@@ -13,7 +14,38 @@ export interface Checkout {
   description: string;
   /** Where the provider sends the player afterwards. It proves nothing: only a notification does. */
   returnUrl: string;
+  /** Where notifications about this payment must go */
+  notifyUrl: string;
   expiresAt: Date;
+}
+
+/** A payment as a provider sees it. Always one of the account that the notification came for. */
+export interface PaymentRecord {
+  paymentId: number;
+  reference: string | null;
+  amount: number;
+  status: 'PENDING' | 'PAID' | 'FAILED' | 'REFUND_PENDING' | 'REFUNDED';
+  /** The booking still waits for this money */
+  payable: boolean;
+  /** What the provider saved with the payment */
+  data: unknown;
+}
+
+/** For services that ask questions before they take the money. Most providers do not need it. */
+export interface Ledger {
+  /** By reference, or by a part of the saved data. Locks the payment until the answer is sent. */
+  find(by: { reference: string } | { data: object }): Promise<PaymentRecord | null>;
+  /** Payments with saved data, made in this period */
+  list(from: Date, to: Date): Promise<PaymentRecord[]>;
+  save(paymentId: number, data: object): Promise<void>;
+}
+
+export interface News {
+  /** What happened to which payment. Leave both out when nothing did. */
+  reference?: string;
+  status?: 'PAID' | 'FAILED' | 'REFUNDED';
+  /** The answer, where the service expects more than "received" */
+  reply?: { type: string; body: string };
 }
 
 /** Implement this to take real money, see docs/PAYMENTS.md */
@@ -22,78 +54,75 @@ export interface PaymentProvider {
   readonly name: string;
   /** Opens a payment. `url` is the page where the player pays. */
   createCheckout(checkout: Checkout): Promise<{ reference: string; url: string }>;
+  /** Reads a notification. Must throw when it is not genuine, and return null for news that does not matter. */
+  readWebhook(
+    request: { headers: Record<string, string | string[] | undefined>; rawBody: string },
+    ledger: Ledger,
+  ): Promise<News | null>;
   /**
-   * Reads a notification sent to /api/v1/payments/webhook. Must throw when the
-   * signature is wrong, and return null for news that does not matter.
+   * Gives the whole amount back. May be called again for the same payment after an error.
+   * Left out where only the seller can do it: export `manualRefunds = true` then.
    */
-  readWebhook(request: {
-    headers: Record<string, string | string[] | undefined>;
-    rawBody: string;
-  }): Promise<{ reference: string; status: 'PAID' | 'FAILED' } | null>;
-  /** Gives the whole amount back. May be called again for the same payment after an error. */
-  refund(payment: { paymentId: number; reference: string; amount: number }): Promise<void>;
+  refund?(payment: { paymentId: number; reference: string; amount: number }): Promise<void>;
+  /** Called when an owner connects an account. Throws when the service does not accept it. */
+  check?(): Promise<void>;
 }
 
-/**
- * Moves no money: the web app shows a page with "pay" and "decline" buttons.
- * loadConfig() refuses it in production.
- */
-export class TestPaymentProvider implements PaymentProvider {
-  readonly name = 'test';
-  /** What was given back, for the tests to look at. */
-  readonly refunded: string[] = [];
+type ByLanguage = Record<string, string>;
 
-  constructor(
-    private readonly publicUrl: string,
-    private readonly secret: string,
-  ) {}
-
-  private sign(body: string) {
-    return createHmac('sha256', this.secret).update(`test-payment:${body}`).digest('hex');
-  }
-
-  async createCheckout(c: Checkout) {
-    const reference = randomUUID();
-    const page = new URL(`${this.publicUrl}/pay/test`);
-    page.search = new URLSearchParams({
-      amount: String(c.amount),
-      about: c.description,
-      back: c.returnUrl,
-      // The two notifications this page may send, signed like a real provider would
-      ...Object.fromEntries(
-        (['PAID', 'FAILED'] as const).map((status) => {
-          const body = JSON.stringify({ reference, status });
-          return [status.toLowerCase(), `${this.sign(body)}.${body}`];
-        }),
-      ),
-    }).toString();
-    return { reference, url: page.toString() };
-  }
-
-  async readWebhook({ rawBody }: { rawBody: string }) {
-    const { message } = JSON.parse(rawBody) as { message: string };
-    const dot = message.indexOf('.');
-    const signature = Buffer.from(message.slice(0, dot));
-    const body = message.slice(dot + 1);
-    const expected = Buffer.from(this.sign(body));
-    if (signature.length !== expected.length || !timingSafeEqual(signature, expected)) throw new Error('bad signature');
-    return JSON.parse(body) as { reference: string; status: 'PAID' | 'FAILED' };
-  }
-
-  async refund({ reference }: { reference: string }) {
-    this.refunded.push(reference);
-  }
+/** One thing an owner types in to connect an account. Secret ones are never shown again. */
+export interface AccountField {
+  name: string;
+  label: ByLanguage;
+  secret: boolean;
 }
 
-/** PAYMENTS may name a module whose default export is `(config, env) => PaymentProvider`. */
-export async function loadPaymentProvider(config: Config): Promise<PaymentProvider | null> {
-  if (config.PAYMENTS === 'off') return null;
-  if (config.PAYMENTS === 'test') return new TestPaymentProvider(config.PUBLIC_URL, config.JWT_SECRET);
-  const module = (await import(pathToFileURL(resolve(config.PAYMENTS)).href)) as {
-    default?: (config: Config, env: NodeJS.ProcessEnv) => PaymentProvider | Promise<PaymentProvider>;
+/** What an owner typed in, by field name */
+export type AccountValues = Record<string, string>;
+
+export interface PaymentModule {
+  /** `account` is there when every owner has an account of their own. */
+  default: (config: Config, env: NodeJS.ProcessEnv, account?: AccountValues) => PaymentProvider | Promise<PaymentProvider>;
+  /** Needed for PAYMENT_ACCOUNTS=owners */
+  accountFields?: AccountField[];
+  /** What the owner has to do at the service, next to the address for notifications */
+  guide?: ByLanguage;
+  manualRefunds?: boolean;
+}
+
+/** How this installation takes money online. */
+export interface PaymentService {
+  /** Every owner is paid on an account of their own. Otherwise one account takes everything. */
+  perOwner: boolean;
+  manualRefunds: boolean;
+  accountFields: AccountField[];
+  guide: ByLanguage | null;
+  open(account?: AccountValues): Promise<PaymentProvider>;
+}
+
+const BUILT_IN: Record<string, PaymentModule> = { test, payme };
+
+export function paymentService(config: Config, module: PaymentModule, env: NodeJS.ProcessEnv = process.env): PaymentService {
+  const perOwner = config.PAYMENT_ACCOUNTS === 'owners';
+  const fail = (why: string) => new Error(`Invalid configuration:\n  PAYMENTS: ${config.PAYMENTS} ${why}`);
+  if (typeof module.default !== 'function') throw fail('has no default export that creates a provider');
+  if (perOwner && !module.accountFields?.length) throw fail('has no accountFields, so owners cannot connect their accounts');
+  if (!perOwner && module.manualRefunds) {
+    throw fail('cannot give money back by itself, so it needs PAYMENT_ACCOUNTS=owners');
+  }
+  return {
+    perOwner,
+    manualRefunds: module.manualRefunds ?? false,
+    accountFields: module.accountFields ?? [],
+    guide: module.guide ?? null,
+    open: async (account) => module.default(config, env, account),
   };
-  if (typeof module.default !== 'function') {
-    throw new Error(`Invalid configuration:\n  PAYMENTS: ${config.PAYMENTS} has no default export that creates a provider`);
-  }
-  return module.default(config, process.env);
+}
+
+/** PAYMENTS is off, the name of a built-in provider, or the path of a module. */
+export async function loadPayments(config: Config): Promise<PaymentService | null> {
+  if (config.PAYMENTS === 'off') return null;
+  const module =
+    BUILT_IN[config.PAYMENTS] ?? ((await import(pathToFileURL(resolve(config.PAYMENTS)).href)) as PaymentModule);
+  return paymentService(config, module);
 }

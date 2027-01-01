@@ -13,7 +13,8 @@ import { showPhone } from '@/lib/phone';
 import { priceOf } from '@/lib/prices';
 import type { Blackout, Booking, Field, OwnerVenue, Venue } from '@/lib/types';
 
-const PX = 1.1; // height of one minute
+/** Height of one minute. Under a finger half an hour needs more room than under a mouse. */
+const PX = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches ? 1.35 : 1.1;
 const STEP = 30;
 
 export default function Page() {
@@ -140,12 +141,12 @@ function DayGrid({ venueId }: { venueId: number }) {
   return (
     <>
       <div className="mb-4 flex flex-wrap items-center gap-x-6 gap-y-3">
-        <div className="flex items-center gap-1.5">
+        <div className="flex w-full items-center gap-1.5 sm:w-auto">
           <button type="button" className="btn btn-plain px-3" aria-label={day(addDays(date, -1))} onClick={() => setDate(addDays(date, -1))}>
             <ChevronLeft className="size-5" />
           </button>
-          <label className="relative">
-            <span className="btn min-w-44 text-lg">{date === now.date ? `${t.today}, ${day(date)}` : day(date, { weekday: 'short', day: 'numeric', month: 'long' })}</span>
+          <label className="relative min-w-0 flex-1">
+            <span className="btn w-full px-1 text-center text-base leading-tight whitespace-normal sm:min-w-44 sm:text-lg sm:whitespace-nowrap">{date === now.date ? `${t.today}, ${day(date)}` : day(date, { weekday: 'short', day: 'numeric', month: 'long' })}</span>
             <input
               type="date"
               aria-label={t.when}
@@ -159,7 +160,7 @@ function DayGrid({ venueId }: { venueId: number }) {
             <ChevronRight className="size-5" />
           </button>
           {date !== now.date && (
-            <button type="button" className="btn px-3" onClick={() => setDate(now.date)}>
+            <button type="button" className="btn px-1.5 text-sm sm:px-3 sm:text-[15px]" onClick={() => setDate(now.date)}>
               {t.today}
             </button>
           )}
@@ -209,8 +210,10 @@ function DayGrid({ venueId }: { venueId: number }) {
                   !busy.some((b) => s < b.end && s + STEP > b.start) && (date > now.date || (date === now.date && s + STEP > now.minutes)),
               );
               return (
-                <section key={f.id} aria-label={f.name} className="min-w-36 flex-1 border-r border-line last:border-r-0">
-                  <h2 className="sticky top-0 z-10 flex h-11 items-center justify-center truncate border-b border-line bg-white px-2 font-bold">{f.name}</h2>
+                <section key={f.id} aria-label={f.name} className="w-36 flex-auto border-r border-line last:border-r-0">
+                  <h2 className="sticky top-0 z-10 flex h-11 items-center justify-center border-b border-line bg-white px-2 text-center leading-tight font-bold">
+                    <span className={`line-clamp-2 ${f.name.length > 14 ? 'text-sm' : ''}`}>{f.name}</span>
+                  </h2>
                   <div
                     className="relative"
                     style={{

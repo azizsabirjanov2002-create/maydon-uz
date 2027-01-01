@@ -298,7 +298,7 @@ function FieldEditor({
   }
 
   const feature = (name: string, label: string, on?: boolean) => (
-    <label className="flex min-h-10 items-center gap-2.5">
+    <label className="flex min-h-10 items-center gap-2 sm:gap-2.5">
       <input type="checkbox" name={name} defaultChecked={on} className="size-5 accent-ink" />
       {label}
     </label>
@@ -333,7 +333,7 @@ function FieldEditor({
           )}
         </Labelled>
       </div>
-      <fieldset className="grid grid-cols-2 gap-x-4 sm:grid-cols-4">
+      <fieldset className="grid grid-cols-[auto_auto] gap-x-2 sm:grid-cols-4 sm:gap-x-4">
         {feature('light', t.light, field?.hasLighting)}
         {feature('locker', t.locker, field?.hasLockerRoom)}
         {feature('shower', t.shower, field?.hasShower)}
@@ -362,7 +362,7 @@ function FieldEditor({
                     <select
                       key={key}
                       aria-label={`${t.days[i]}, ${key === 'openTime' ? t.start : t.close}`}
-                      className="control w-auto"
+                      className="control w-auto min-w-0 flex-1 px-2 sm:flex-none sm:px-3"
                       value={d[key]}
                       onChange={(e) => setDay(i, { ...d, [key]: e.target.value })}
                     >

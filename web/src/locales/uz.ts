@@ -10,10 +10,10 @@ export const uz: Locale = {
   intl: 'ru-RU',
   currencyNames: { UZS: 'soʻm' },
   // Browsers often lack Uzbek dates: Chrome shows "M12 31"
-  date: (at, { weekday, day }) => {
+  date: (at, { weekday, day, year }) => {
     const month = MONTHS[at.getUTCMonth()]!;
     if (!day) return month;
-    const text = `${at.getUTCDate()}-${month}`;
+    const text = `${year ? `${at.getUTCFullYear()}-yil ` : ''}${at.getUTCDate()}-${month}`;
     if (!weekday) return text;
     return `${(weekday === 'short' ? SHORT_DAYS : DAYS)[at.getUTCDay()]}, ${text}`;
   },
@@ -63,6 +63,12 @@ export const uz: Locale = {
     testPayTitle: 'Sinov toʻlovi', testPayText: 'Bu sahifa haqiqiy toʻlov xizmati oʻrnida turibdi. Pul yechilmaydi.', testDecline: 'Rad etish', declined: 'Toʻlov oʻtmadi. Vaqt hali sizda, qayta urinib koʻring.',
     fromPrice: '{sum} dan', mapCenter: 'Xarita markazi', every: 'Takrorlash', once: 'Bir marta', weeklyUntil: 'Har hafta, {date} gacha', weekly: 'Har hafta', takenDays: 'Band kunlar: {dates}.', bookOthers: 'Qolgan kunlarni yozish',
     cancelFollowing: 'Shu va keyingi hammasini bekor qilish', prices: 'Vaqtga qarab narx', pricesHint: 'Masalan, kechqurun va dam olish kunlari. Qolgan vaqt odatdagi narxda.', addPrice: 'Narx qoʻshish', remove: 'Olib tashlash', fromTime: 'Dan', toTime: 'Gacha', daysLabel: 'Kunlar',
+    payments: 'Toʻlov', payAccount: 'Sizning kassangiz', payConnect: 'Ulash', payConnected: 'Kassa ulangan',
+    payConnectText: 'Toʻlov xizmatidagi oʻz kassangizni ulang, shunda oʻyinchilar sizga onlayn toʻlay oladi. Pul toʻgʻridan-toʻgʻri sizga tushadi. Ungacha ular joyida toʻlaydi.', payConnectedText: 'Oʻyinchilar sizga onlayn toʻlay oladi. Pul toʻgʻridan-toʻgʻri kassangizga tushadi.', payConnectedOn: 'Ulangan sana', payReplace: 'Kassani almashtirish',
+    payReplaceText: 'Yangi bronlar yangi kassaga toʻlanadi. Toʻlab boʻlingan oʻyinlar uchun pul eski kassadan qaytariladi.', payDisconnect: 'Uzish', payDisconnectText: 'Yangi bronlar joyida toʻlanadi. Pul qaytarish kerak boʻlib qolsa, deb kalitni toʻlangan oʻyinlar tugaguncha saqlaymiz, keyin oʻchiramiz.', keyHidden: 'Saqlangan va yashirilgan',
+    keyHint: 'Kalitni shifrlaymiz va boshqa koʻrsatmaymiz.', yourPassword: 'Bu saytdagi parolingiz', yourPasswordHint: 'Pulingizni boshqa birov oʻz kassasiga yoʻnaltira olmasligi uchun.', notifyAddress: 'Xabarnomalar manzili',
+    copy: 'Nusxa olish', copied: 'Nusxa olindi', toRefund: 'Oʻyinchilarga qaytarish', toRefundText: 'Bu bronlar oʻz vaqtida bekor qilingan. Pulni toʻlov xizmatingizda qaytaring.',
+    refundDone: 'Qaytarildi', refundDue: '{sum} qaytariladi',
     loading: 'Yuklanmoqda…', retry: 'Qayta urinish', wrongRole: 'Bu boʻlim boshqa turdagi akkaunt uchun.', notFound: 'Sahifa topilmadi',
     days: ['Du', 'Se', 'Cho', 'Pa', 'Ju', 'Sha', 'Ya'],
     errors: {
@@ -70,6 +76,7 @@ export const uz: Locale = {
       UNAUTHORIZED: 'Telefon yoki parol notoʻgʻri.', FORBIDDEN: 'Ruxsat yoʻq.', NOT_FOUND: 'Topilmadi. Balki oʻchirilgan.', CONFLICT: 'Allaqachon bajarilgan yoki mavjud.', BAD_REQUEST: 'Bunday qilib boʻlmaydi.', RATE_LIMIT: 'Urinishlar juda koʻp. Bir daqiqa kuting.',
       SLOT_TAKEN: 'Bu vaqt hozirgina band boʻldi. Boshqasini tanlang.', SLOT_OUTSIDE_SCHEDULE: 'Bu vaqtda maydon yopiq.', SLOT_BLACKOUT: 'Bu vaqtda maydon yopiq.', BOOKING_TOO_SOON: 'Boshlanishiga oz qoldi. Keyinroq vaqtni tanlang.', BOOKING_TOO_FAR: 'Bunchalik oldindan band qilib boʻlmaydi.', BOOKING_TOO_LONG: 'Bu maydon uchun juda uzoq.', BOOKING_LIMIT: 'Faol bronlar soni toʻlgan. Yangisi uchun bittasini bekor qiling.', PHONE_NOT_VERIFIED: 'Avval telefonni tasdiqlang.', CANCEL_NOT_ALLOWED: 'Bu bronni endi bekor qilib boʻlmaydi.',
       PAYMENT_UNAVAILABLE: 'Toʻlov xizmati javob bermayapti. Qayta urining yoki joyida toʻlang.', SERIES_CONFLICT: 'Bu kunlarning bir qismi band.',
+      PASSWORD_WRONG: 'Parol notoʻgʻri.', PAYMENT_ACCOUNT_REFUSED: 'Toʻlov xizmati bu maʼlumotlarni qabul qilmadi. Kiritganingizni tekshiring.',
       CODE_INVALID: 'Kod notoʻgʻri yoki eskirgan.', CODE_COOLDOWN: 'Yangi kodni bir daqiqadan keyin soʻrang.', CODE_LIMIT: 'Bugunga kodlar tugadi. Ertaga urinib koʻring.', SMS_FAILED: 'SMS ketmadi. Yana urinib koʻring.', REGISTERED: 'Bu raqam roʻyxatdan oʻtgan. Kiring.',
     },
   },

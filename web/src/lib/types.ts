@@ -57,6 +57,8 @@ export interface VenueBase {
   photos: string[];
 }
 export interface Venue extends VenueBase {
+  /** Only in what players see */
+  paysOnline?: boolean;
   fields: Field[];
 }
 export interface OwnerVenue extends VenueBase {
@@ -82,6 +84,8 @@ export interface Booking {
   totalAmount: number;
   paidAmount: number;
   refundedAmount: number;
+  /** Promised, but not given back yet */
+  refundPending: boolean;
   expiresAt: string | null;
   seriesId: string | null;
   notes: string | null;
@@ -103,6 +107,20 @@ export interface Me {
   phone: string;
   fullName: string | null;
   isPhoneVerified: boolean | null;
+}
+export interface PaymentAccount {
+  fields: { name: string; label: Record<string, string>; secret: boolean }[];
+  guide: Record<string, string> | null;
+  account: { details: Record<string, string>; notifyUrl: string; connectedAt: string } | null;
+}
+export interface Refund {
+  id: number;
+  amount: number;
+  date: string;
+  startTime: string;
+  venue: string;
+  field: string;
+  customer: { fullName: string | null; phone: string | null };
 }
 export interface Place {
   name: string;

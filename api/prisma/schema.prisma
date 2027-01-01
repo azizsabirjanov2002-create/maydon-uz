@@ -107,6 +107,7 @@ model Owner {
   createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
   venues             Venue[]
   moderationRequests ModerationRequest[]
+  paymentAccounts    PaymentAccount[]
 
   @@map("owners")
 }
@@ -248,22 +249,51 @@ model Booking {
   @@map("bookings")
 }
 
+/// An owner's account at the payment service. A replaced one stays until its last
+/// payment is settled, so late notifications and refunds still find their keys.
+model PaymentAccount {
+  id        Int       @id @default(autoincrement())
+  ownerId   Int       @map("owner_id")
+  provider  String    @db.VarChar(50)
+  /// Part of the address that the service sends its notifications to
+  token     String    @unique @db.VarChar(64)
+  /// What is not secret, by field name
+  details   Json
+  /// The secret fields, encrypted. Empty once nothing needs them any more.
+  sealed    String?
+  /// When it was replaced or disconnected. An owner has one account without it.
+  retiredAt DateTime? @map("retired_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  owner     Owner     @relation(fields: [ownerId], references: [id])
+  payments  Payment[]
+
+  @@index([ownerId])
+  @@map("payment_accounts")
+}
+
 /// Money taken online for a booking. A new attempt is a new row.
 model Payment {
-  id        Int           @id @default(autoincrement())
-  bookingId Int           @map("booking_id")
-  provider  String        @db.VarChar(50)
+  id        Int             @id @default(autoincrement())
+  bookingId Int             @map("booking_id")
+  provider  String          @db.VarChar(50)
+  /// The owner's account it goes to. Null when one account takes everything
+  accountId Int?            @map("account_id")
   /// The provider's own number of this payment
-  reference String?       @db.VarChar(200)
+  reference String?         @db.VarChar(200)
   /// Where the player pays
-  url       String?       @db.VarChar(2000)
+  url       String?         @db.VarChar(2000)
   amount    Int
-  status    PaymentStatus @default(PENDING)
-  createdAt DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
-  booking   Booking       @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  /// Whatever the provider has to remember about it
+  data      Json?
+  status    PaymentStatus   @default(PENDING)
+  createdAt DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+  booking   Booking         @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  account   PaymentAccount? @relation(fields: [accountId], references: [id])
 
-  @@unique([provider, reference])
+  /// Two owners' services may give out the same number. Without an account, the
+  /// migration keeps numbers unique for each provider.
+  @@unique([accountId, reference])
   @@index([bookingId])
   @@index([status])
   @@map("payments")

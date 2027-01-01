@@ -4,6 +4,7 @@ import bcrypt from 'bcryptjs';
 import 'dotenv/config';
 import { getCountryCallingCode } from 'libphonenumber-js';
 import { loadConfig } from '../src/config.js';
+import { seal } from '../src/modules/accounts.js';
 import { Password, phone as phoneIn } from '../src/shared/validation.js';
 
 const config = loadConfig();
@@ -53,7 +54,7 @@ async function seedDemo() {
   const week = (openMinute: number, closeMinute: number) => ({
     create: Array.from({ length: 7 }, (_, dayOfWeek) => ({ dayOfWeek, openMinute, closeMinute })),
   });
-  await prisma.owner.create({
+  const owner = await prisma.owner.create({
     data: {
       fullName: 'Demo Owner',
       phone,
@@ -98,6 +99,12 @@ async function seedDemo() {
       },
     },
   });
+  if (config.PAYMENTS === 'test' && config.PAYMENT_ACCOUNTS === 'owners') {
+    const row = { ownerId: owner.id, token: randomBytes(24).toString('hex') };
+    await prisma.paymentAccount.create({
+      data: { ...row, provider: 'test', details: { shop: 'demo' }, sealed: seal(config, row, { key: 'demo' }) },
+    });
+  }
   console.log(`Demo: owner ${phone}, password ${password} (shown once)`);
 }
 

@@ -13,7 +13,7 @@ export interface Settings {
   callingCode: string | null;
   languages: string[];
   mapCenter: { lat: number; lng: number };
-  payment: { required: boolean; depositPercent: number; holdMinutes: number } | null;
+  payment: { perOwner: boolean; required: boolean; depositPercent: number; holdMinutes: number } | null;
 }
 
 let current: Settings | undefined;

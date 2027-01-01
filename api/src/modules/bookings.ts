@@ -20,7 +20,7 @@ import {
   toLocal,
 } from '../shared/time.js';
 import { DateString, Duration, idParam, Page, Time } from '../shared/validation.js';
-import { openPayment, planRefunds, releaseUnpaid, sendRefunds } from './payments.js';
+import { openPayment, planRefunds, releaseUnpaid, sendRefunds, takesOnline } from './payments.js';
 
 const FREE_CANCELLATION_HOURS: Record<CancellationPolicy, number> = { SOFT: 1, STANDARD: 3, STRICT: 24 };
 
@@ -68,6 +68,8 @@ export function presentBooking(b: BookingRow) {
     totalAmount: b.totalAmount,
     paidAmount: paid?.amount ?? 0,
     refundedAmount: refund?.amount ?? 0,
+    /** Promised, but not on its way yet */
+    refundPending: refund?.status === 'REFUND_PENDING',
     expiresAt: b.status === 'AWAITING_PAYMENT' ? b.expiresAt : null,
     seriesId: b.seriesId,
     notes: b.notes,
@@ -114,6 +116,7 @@ export async function bookableField(
       venue: wanted.ownerId === undefined ? { status: 'APPROVED', isActive: true } : { ownerId: wanted.ownerId },
     },
     include: {
+      venue: { select: { ownerId: true } },
       schedules: { where: { dayOfWeek: dayOfWeek(date) } },
       blackouts: {
         where: { startAt: { lt: toDbDate(addDays(date, 2)) }, endAt: { gt: toDbDate(addDays(date, -1)) } },
@@ -148,9 +151,11 @@ export async function bookingRoutes(app: FastifyInstance, { config, payments }: 
     const field = await bookableField(prisma, config, { ...body, now, minLead: config.MIN_LEAD_MINUTES });
 
     const totalAmount = priceOf(field, dayOfWeek(body.date), start, body.durationMinutes);
-    if (body.payOnline && !payments) throw Errors.badRequest('Online payment is switched off');
-    // A free game needs no payment, even where paying is a must.
-    const pays = !!payments && totalAmount > 0 && (config.PAYMENT_REQUIRED || body.payOnline);
+    const online = await takesOnline(prisma, payments, field.venue.ownerId);
+    if (body.payOnline && !online) throw Errors.badRequest('This venue does not take online payments');
+    // A free game needs no payment, even where paying is a must. Neither does a venue that
+    // has not connected an account yet: people pay there as usual.
+    const pays = online && totalAmount > 0 && (config.PAYMENT_REQUIRED || body.payOnline);
     await releaseUnpaid(prisma, field.id);
 
     let booking: BookingRow;
@@ -233,6 +238,7 @@ export async function bookingRoutes(app: FastifyInstance, { config, payments }: 
   const payFor = (b: BookingRow) =>
     openPayment(prisma, config, payments!, {
       id: b.id,
+      ownerId: b.field.venue.ownerId,
       totalAmount: b.totalAmount,
       expiresAt: b.expiresAt!,
       description: `${b.field.venue.name}, ${b.field.name}, ${formatDate(b.date)} ${formatTime(b.startMinute)}`,
@@ -244,7 +250,12 @@ export async function bookingRoutes(app: FastifyInstance, { config, payments }: 
     if (!payments || booking.status !== 'AWAITING_PAYMENT' || booking.expiresAt! <= new Date()) {
       throw Errors.conflict('This booking does not wait for a payment');
     }
-    return { payment: await payFor(booking) };
+    try {
+      return { payment: await payFor(booking) };
+    } catch (err) {
+      req.log.error({ err }, 'payment was not opened');
+      throw Errors.paymentUnavailable();
+    }
   });
 
   app.get('/my', { preHandler: requireRole('USER') }, async (req) => {
@@ -319,7 +330,7 @@ export async function bookingRoutes(app: FastifyInstance, { config, payments }: 
       }
       return { count: ids.length, refunds };
     });
-    if (cancelled.refunds > 0) await sendRefunds(prisma, payments, req.log);
+    if (cancelled.refunds > 0) await sendRefunds(prisma, config, payments, req.log);
     return { id: booking.id, status: 'CANCELLED', cancelledBy: role, isLate, cancelledCount: cancelled.count };
   });
 }

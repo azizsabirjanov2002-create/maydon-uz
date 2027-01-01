@@ -99,7 +99,7 @@ function MyBookings() {
               <p className="text-muted">
                 {b.venue.address}. {money(b.totalAmount)}
                 {b.paidAmount > 0 && `. ${fill(t.paid, { sum: money(b.paidAmount) })}`}
-                {b.refundedAmount > 0 && `. ${fill(t.refunded, { sum: money(b.refundedAmount) })}`}
+                {b.refundedAmount > 0 && `. ${fill(b.refundPending ? t.refundDue : t.refunded, { sum: money(b.refundedAmount) })}`}
               </p>
               {b.status === 'AWAITING_PAYMENT' && b.id === back && (
                 <p className="mt-3 rounded-control bg-sky px-4 py-3 text-sky-ink">{declined ? t.declined : t.checkingPayment}</p>

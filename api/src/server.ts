@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { buildApp } from './app.js';
 import { loadConfig } from './config.js';
+import { forgetKeys } from './modules/accounts.js';
 import { completePastBookings } from './modules/bookings.js';
 import { releaseUnpaid, sendRefunds } from './modules/payments.js';
 import { sendReminders } from './modules/reminders.js';
@@ -14,7 +15,8 @@ async function main() {
   const { payments, sms } = app.context;
   const chores: Record<string, () => Promise<number>> = {
     'unpaid bookings released': () => releaseUnpaid(app.prisma),
-    'refunds made': () => sendRefunds(app.prisma, payments, app.log),
+    'refunds made': () => sendRefunds(app.prisma, config, payments, app.log),
+    'old payment keys erased': () => forgetKeys(app.prisma),
     'past bookings completed': () => completePastBookings(app.prisma, config.TIMEZONE),
     'reminders sent': () => sendReminders(app.prisma, config, sms, app.log),
   };

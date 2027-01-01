@@ -126,17 +126,17 @@ function Search() {
         {geo === 'denied' && <Problem>{t.geoDenied}</Problem>}
       </div>
 
-      <div className="mt-6 mb-3 flex items-center gap-3">
-        <p aria-live="polite" className="mr-auto text-lg font-bold">
+      <div className="mt-6 mb-3 flex items-center gap-2 sm:gap-3">
+        <p aria-live="polite" className="mr-auto text-lg font-bold whitespace-nowrap">
           {results ? `${t.found}: ${results.length}` : '\u00a0'}
         </p>
-        <select aria-label={t.sortBy} value={sort} onChange={(e) => set({ sort: e.target.value })} className="min-h-10 rounded-control bg-transparent text-right text-[15px] font-medium">
+        <select aria-label={t.sortBy} value={sort} onChange={(e) => set({ sort: e.target.value })} className="min-h-11 min-w-0 rounded-control bg-transparent text-right text-base font-medium">
           <option value="distance">{t.sortDistance}</option>
           <option value="price">{t.sortPrice}</option>
           <option value="earliest">{t.sortEarliest}</option>
         </select>
         {!!results?.length && (
-          <button type="button" onClick={() => setOnMap(!onMap)} className="btn btn-plain min-h-10">
+          <button type="button" onClick={() => setOnMap(!onMap)} className="btn btn-plain">
             {onMap ? t.list : t.map}
           </button>
         )}

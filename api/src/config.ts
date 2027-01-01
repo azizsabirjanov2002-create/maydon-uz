@@ -62,6 +62,8 @@ const EnvSchema = z
       .url()
       .default('http://localhost:3001')
       .transform((v) => v.replace(/\/+$/, '')),
+    /** Where payment services reach this API */
+    API_URL: optional(z.string().url().transform((v) => v.replace(/\/+$/, ''))),
     CORS_ORIGINS: z.string().default('').transform(list),
     TRUST_PROXY: flag,
 
@@ -69,8 +71,12 @@ const EnvSchema = z
     SMS_WEBHOOK_URL: z.string().default(''),
     SMS_WEBHOOK_TOKEN: z.string().default(''),
 
-    /** off, test, or the path of a module with your provider, see docs/PAYMENTS.md */
+    /** off, test, payme, or the path of a module with your provider, see docs/PAYMENTS.md */
     PAYMENTS: z.string().trim().min(1).default('off'),
+    /** shared: one account takes all the money. owners: every owner connects their own. */
+    PAYMENT_ACCOUNTS: z.enum(['shared', 'owners']).default('shared'),
+    /** Locks the keys of the owners in the database */
+    ENCRYPTION_KEY: optional(z.string().min(32, 'must be at least 32 characters, try: openssl rand -hex 32')),
     PAYMENT_REQUIRED: flag,
     DEPOSIT_PERCENT: z.coerce.number().int().min(1).max(100).default(100),
     PAYMENT_HOLD_MINUTES: z.coerce.number().int().min(5).max(120).default(15),
@@ -98,12 +104,20 @@ const EnvSchema = z
     if (env.PAYMENT_REQUIRED && env.PAYMENTS === 'off') {
       ctx.addIssue({ code: 'custom', path: ['PAYMENT_REQUIRED'], message: 'needs a payment provider in PAYMENTS' });
     }
+    if (env.PAYMENTS !== 'off' && env.PAYMENT_ACCOUNTS === 'owners' && !env.ENCRYPTION_KEY) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['ENCRYPTION_KEY'],
+        message: 'is required with PAYMENT_ACCOUNTS=owners, try: openssl rand -hex 32',
+      });
+    }
     if (env.SMS_PROVIDER === 'webhook' && !z.string().url().safeParse(env.SMS_WEBHOOK_URL).success) {
       ctx.addIssue({ code: 'custom', path: ['SMS_WEBHOOK_URL'], message: 'must be a URL when SMS_PROVIDER=webhook' });
     }
   })
   .transform((env) => ({
     ...env,
+    API_URL: env.API_URL ?? `${env.PUBLIC_URL}/api/v1`,
     CORS_ORIGINS: env.CORS_ORIGINS.length > 0 ? env.CORS_ORIGINS : [env.PUBLIC_URL],
     // Some currencies have cents on paper only. Prices are stored in the smallest unit you use.
     CURRENCY_DECIMALS:

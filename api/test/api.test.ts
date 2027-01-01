@@ -9,10 +9,13 @@ import bcrypt from 'bcryptjs';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
+import { forgetKeys } from '../src/modules/accounts.js';
 import { completePastBookings } from '../src/modules/bookings.js';
 import { sendRefunds } from '../src/modules/payments.js';
 import { sendReminders } from '../src/modules/reminders.js';
-import { TestPaymentProvider } from '../src/shared/payments.js';
+import * as payme from '../src/providers/payme.js';
+import { TestPaymentProvider, accountFields as testFields } from '../src/providers/test.js';
+import { paymentService, type PaymentProvider } from '../src/shared/payments.js';
 import { WebhookSmsProvider } from '../src/shared/sms.js';
 import { addDays, toDbDate, toLocal } from '../src/shared/time.js';
 
@@ -95,6 +98,16 @@ let venueId: number;
 let fieldId: number;
 const venueBody = { name: 'Test Arena', address: 'Test street 1', city: 'Samarkand', lat: 39.65, lng: 66.97 };
 const week = Array.from({ length: 7 }, (_, dayOfWeek) => ({ dayOfWeek, openTime: '08:00', closeTime: '22:00' }));
+
+/** An owner with a venue that players can book */
+async function newVenueOf(token: string, name: string) {
+  const venue = await call('POST', '/owner/venues', { ...venueBody, name }, token);
+  const field = await call('POST', `/owner/venues/${venue.body.venue.id}/fields`, { sportCategoryId: sportId, name: 'Court', pricePerHour: 100_000 }, token);
+  await call('PUT', `/owner/fields/${field.body.field.id}/schedule`, { days: week }, token);
+  await call('POST', `/owner/venues/${venue.body.venue.id}/submit`, {}, token);
+  await approve(venue.body.venue.id);
+  return { venueId: venue.body.venue.id as number, fieldId: field.body.field.id as number };
+}
 
 async function approve(id: number) {
   const queue = await call('GET', '/admin/moderation', undefined, admin);
@@ -497,7 +510,7 @@ test('reminders: once, in time, in the right language, and again after a failure
 test('online payment: deposit, hold, confirmation, refunds, and no way to fake it', async (t) => {
   const provider = new TestPaymentProvider('http://web', 'secret');
   const paid = loadConfig({ ...env, PAYMENTS: 'test', DEPOSIT_PERCENT: '30', MAX_ACTIVE_BOOKINGS_PER_USER: '50' });
-  const shop = await buildApp(paid, { sms, payments: provider });
+  const shop = await buildApp(paid, { sms, payments: paymentService(paid, { default: () => provider }) });
   t.after(() => shop.close());
   const id = await newField({ pricePerHour: 100_001 });
   const user = await newUser();
@@ -580,7 +593,7 @@ test('online payment: deposit, hold, confirmation, refunds, and no way to fake i
   provider.refund = async () => { throw new Error('provider down'); };
   assert.equal((await call('POST', `/bookings/${f.body.booking.id}/cancel`, {}, user.token, shop)).status, 200);
   provider.refund = refund;
-  assert.deepEqual(await Promise.all([1, 2].map(() => sendRefunds(app.prisma, provider, app.log))).then((n) => n.sort()), [0, 1]);
+  assert.deepEqual(await Promise.all([1, 2].map(() => sendRefunds(app.prisma, paid, shop.context.payments, app.log))).then((n) => n.sort()), [0, 1]);
 
   // The provider does not answer: no booking is left behind
   provider.createCheckout = async () => { throw new Error('provider down'); };
@@ -588,6 +601,248 @@ test('online payment: deposit, hold, confirmation, refunds, and no way to fake i
   assert.equal((await book('20:00', { payOnline: false })).status, 201);
   // Where payment is off, nobody can ask for it
   assert.equal((await call('POST', '/bookings', booking({ fieldId: id, startTime: '21:00', payOnline: true }), user.token)).status, 400);
+});
+
+test('every owner is paid on an account of their own, and nobody else can touch it', async (t) => {
+  const opened: { key?: string; refunded: string[] }[] = [];
+  let refused = false;
+  const own = loadConfig({ ...env, PAYMENTS: 'test', PAYMENT_ACCOUNTS: 'owners', ENCRYPTION_KEY: 'k'.repeat(32), PAYMENT_REQUIRED: 'true', MAX_ACTIVE_BOOKINGS_PER_USER: '50' });
+  const service = paymentService(own, {
+    accountFields: testFields,
+    default: (_config, _env, account) => {
+      const provider: PaymentProvider = new TestPaymentProvider('http://web', account!.key!);
+      const seen = { key: account!.key, refunded: [] as string[] };
+      opened.push(seen);
+      return Object.assign(provider, {
+        refund: async ({ reference }: { reference: string }) => { seen.refunded.push(reference); },
+        check: async () => { if (refused) throw new Error(`no such key ${account!.key}`); },
+      });
+    },
+  });
+  const lines: string[] = [];
+  const shop = await buildApp({ ...own, NODE_ENV: 'development' }, { sms, payments: service, log: { write: (line) => void lines.push(line) } });
+  t.after(() => shop.close());
+  const on = (method: Method, path: string, body?: object, token?: string) => call(method, path, body, token, shop);
+
+  const [ann, bob] = [await newOwner(), await newOwner()];
+  const [annVenue, bobVenue] = [await newVenueOf(ann, 'Ann Arena'), await newVenueOf(bob, 'Bob Arena')];
+  const player = await newUser();
+  const book = (fieldId: number, startTime: string) => on('POST', '/bookings', booking({ fieldId, startTime }), player.token);
+  const press = (url: string, notify = new URL(url).searchParams.get('notify')!) =>
+    on('POST', notify, { message: new URL(url).searchParams.get('paid')! });
+  const status = async (id: number) => (await app.prisma.booking.findUnique({ where: { id } }))!.status;
+  const connect = (token: string, shopNumber: string, key: string, password = PASSWORD) =>
+    on('PUT', '/owner/payment-account', { values: { shop: shopNumber, key }, password }, token);
+
+  // Without an account people pay at the venue, even where paying online is a must
+  assert.equal((await on('GET', `/venues/${annVenue.venueId}`)).body.venue.paysOnline, false);
+  assert.equal((await book(annVenue.fieldId, '08:00')).body.booking.status, 'CONFIRMED');
+  assert.equal((await on('POST', '/bookings', booking({ fieldId: annVenue.fieldId, startTime: '20:00', payOnline: true }), player.token)).status, 400);
+
+  // Only the owner, and only with the password
+  assert.equal((await connect(ann, 'ann-shop', 'ann-key-1', 'wrong password')).body.error, 'PASSWORD_WRONG');
+  assert.equal((await connect(player.token, 'x', 'y')).status, 403);
+  assert.equal((await on('PUT', '/owner/payment-account', { values: { shop: 'ann-shop' }, password: PASSWORD }, ann)).status, 422);
+  refused = true;
+  assert.equal((await connect(ann, 'ann-shop', 'ann-key-1')).body.error, 'PAYMENT_ACCOUNT_REFUSED');
+  refused = false;
+  assert.equal(await app.prisma.paymentAccount.count(), 0);
+
+  const first = await connect(ann, 'ann-shop', 'ann-key-1');
+  assert.deepEqual(first.body.account.details, { shop: 'ann-shop' });
+  await connect(bob, 'bob-shop', 'bob-key-1');
+  const venue = (await on('GET', `/venues/${annVenue.venueId}`)).body.venue;
+  assert.deepEqual([venue.paysOnline, venue.ownerId], [true, undefined]);
+  assert.equal((await on('GET', '/owner/payment-account', undefined, bob)).body.account.details.shop, 'bob-shop');
+
+  // Each booking goes to the account of its venue, and only that account can confirm it
+  const a = await book(annVenue.fieldId, '10:00');
+  const b = await book(bobVenue.fieldId, '10:00');
+  const [annUrl, bobUrl] = [a.body.payment.url, b.body.payment.url] as [string, string];
+  const addressOf = (url: string) => new URL(url).searchParams.get('notify')!;
+  assert.notEqual(addressOf(annUrl), addressOf(bobUrl));
+  assert.equal((await press(annUrl, addressOf(bobUrl))).status, 400, "signed with Ann's key, sent to Bob's address");
+  // Bob knows his own key, so he can sign anything, also news about Ann's payment
+  const annsReference = JSON.parse(new URL(annUrl).searchParams.get('paid')!.split(/\.(.*)/s)[1]!).reference as string;
+  const forger = new TestPaymentProvider('http://web', 'bob-key-1') as unknown as { sign(body: string): string };
+  const claim = JSON.stringify({ reference: annsReference, status: 'PAID' });
+  const message = `${forger.sign(claim)}.${claim}`;
+  assert.equal((await on('POST', addressOf(bobUrl), { message })).status, 404, 'no such payment on his account');
+  assert.equal((await on('POST', addressOf(annUrl), { message })).status, 400, 'and his key does not open hers');
+  assert.equal((await on('POST', '/payments/webhook', { message })).status, 404, 'there is no address for everybody');
+  assert.deepEqual([await status(a.body.booking.id), await status(b.body.booking.id)], ['AWAITING_PAYMENT', 'AWAITING_PAYMENT']);
+  assert.equal((await press(annUrl)).status, 204);
+  assert.deepEqual([await status(a.body.booking.id), await status(b.body.booking.id)], ['CONFIRMED', 'AWAITING_PAYMENT']);
+
+  // A new key for the same shop: same address, and old payments go back with the new key
+  const rotated = await connect(ann, 'ann-shop', 'ann-key-2');
+  assert.equal(rotated.body.account.notifyUrl, first.body.account.notifyUrl);
+  await on('POST', `/bookings/${a.body.booking.id}/cancel`, {}, player.token);
+  assert.deepEqual(opened.filter((o) => o.refunded.length > 0), [{ key: 'ann-key-2', refunded: [annsReference] }]);
+
+  // Another shop: old payments stay with the old one until they are settled
+  const c = await book(annVenue.fieldId, '12:00');
+  const replaced = await connect(ann, 'ann-other-shop', 'ann-key-3');
+  assert.notEqual(replaced.body.account.notifyUrl, first.body.account.notifyUrl);
+  assert.equal(await forgetKeys(app.prisma), 0, 'a payment may still come');
+  assert.equal((await press(c.body.payment.url)).status, 204);
+  assert.equal(await status(c.body.booking.id), 'CONFIRMED');
+  opened.length = 0;
+  await on('POST', `/bookings/${c.body.booking.id}/cancel`, {}, ann);
+  assert.equal(opened.find((o) => o.refunded.length > 0)!.key, 'ann-key-2');
+
+  // Disconnected: nothing new goes there, and the keys are erased when nothing needs them
+  assert.equal((await on('POST', '/owner/payment-account/disconnect', { password: 'nope' }, bob)).status, 403);
+  assert.equal((await on('POST', '/owner/payment-account/disconnect', { password: PASSWORD }, bob)).status, 200);
+  assert.equal((await book(bobVenue.fieldId, '14:00')).body.payment, null);
+  assert.equal((await press(bobUrl)).status, 204, 'the page that was open still works');
+  await app.prisma.payment.updateMany({ data: { createdAt: new Date(Date.now() - 2 * 86_400_000) } });
+  assert.equal(await forgetKeys(app.prisma), 1, "Ann's old shop");
+  await app.prisma.booking.update({ where: { id: b.body.booking.id }, data: { status: 'COMPLETED' } });
+  assert.equal(await forgetKeys(app.prisma), 1, "Bob's, after the last game");
+  assert.equal((await press(bobUrl)).status, 404);
+
+  // Two requests at once leave one account
+  await Promise.all([1, 2, 3].map((n) => connect(bob, `bob-${n}`, `bob-key-${n}`)));
+  assert.equal(await app.prisma.paymentAccount.count({ where: { retiredAt: null, owner: { venues: { some: { id: bobVenue.venueId } } } } }), 1);
+
+  // The keys are nowhere to be seen: not in answers, not in the log, not in the database
+  const everywhere = JSON.stringify([
+    first.body, rotated.body, replaced.body, a.body, lines,
+    await Promise.all([ann, bob, admin, player.token].map((who) => Promise.all(['/owner/payment-account', '/owner/venues', '/admin/stats', '/bookings/my'].map((p) => on('GET', p, undefined, who))))),
+    await app.prisma.paymentAccount.findMany(),
+    await app.prisma.auditLog.findMany({ where: { entityType: 'payment_account' } }),
+  ]);
+  assert.ok(lines.length > 10);
+  assert.ok(everywhere.includes('ann-other-shop') && !/(ann|bob)-key/.test(everywhere));
+});
+
+test('Payme: both scenarios of its sandbox, and a refund by hand', async (t) => {
+  // https://developer.help.paycom.uz/pesochnitsa/
+  const own = loadConfig({ ...env, PAYMENTS: 'payme', PAYMENT_ACCOUNTS: 'owners', ENCRYPTION_KEY: 'k'.repeat(32), DEPOSIT_PERCENT: '30', MAX_ACTIVE_BOOKINGS_PER_USER: '50' });
+  const shop = await buildApp(own, { sms, payments: paymentService(own, payme, {}) });
+  t.after(() => shop.close());
+  const [ann, bob] = [await newOwner(), await newOwner()];
+  const addresses: string[] = [];
+  for (const [who, name] of [[ann, 'ann'], [bob, 'bob']] as const) {
+    const made = await call('PUT', '/owner/payment-account', { values: { merchantId: `${name}-box`, key: `${name}-key` }, password: PASSWORD }, who, shop);
+    addresses.push(new URL(made.body.account.notifyUrl).pathname);
+  }
+  const { fieldId } = await newVenueOf(ann, 'Payme Arena');
+  const player = await newUser();
+  const book = async (startTime: string) => {
+    const made = await call('POST', '/bookings', booking({ fieldId, startTime, payOnline: true }), player.token, shop);
+    const params = Buffer.from(new URL(made.body.payment.url).pathname.slice(1), 'base64').toString();
+    return { id: made.body.booking.id as number, payment: /ac\.payment=(\d+)/.exec(params)![1]!, amount: Number(/;a=(\d+)/.exec(params)![1]), params };
+  };
+  const state = async (id: number) => (await call('GET', `/bookings/${id}`, undefined, player.token, shop)).body.booking;
+  /** What Payme sends. Every answer has to be HTTP 200. */
+  const rpc = async (method: string, params: object, { key = 'ann-key', to = addresses[0]!, body = '' } = {}) => {
+    const res = await shop.inject({
+      method: 'POST', url: to, payload: body || JSON.stringify({ id: 7, method, params }),
+      headers: { 'content-type': 'text/json; charset=UTF-8', authorization: `Basic ${Buffer.from(`Paycom:${key}`).toString('base64')}` },
+    });
+    assert.equal(res.statusCode, 200);
+    assert.match(String(res.headers['content-type']), /^text\/json/);
+    return res.json() as { id: number | null; result?: any; error?: { code: number; message: { ru: string }; data?: string } };
+  };
+  const code = async (...args: Parameters<typeof rpc>) => (await rpc(...args)).error?.code;
+
+  const one = await book('08:00');
+  assert.ok(one.params.startsWith('m=ann-box;'));
+  assert.equal(one.amount, 3_000_000, '30 percent of 100 000 sums, in tiyin');
+  const order = { amount: one.amount, account: { payment: one.payment } };
+  const now = Date.now();
+
+  // Scenario 1: refuse what is wrong, create, cancel before the payment
+  assert.equal(await code('CheckPerformTransaction', order, { key: 'bob-key' }), -32504);
+  assert.equal(await code('CheckPerformTransaction', order, { body: '{' }), -32700);
+  assert.equal(await code('CheckPerformTransaction', {}), -32600);
+  assert.equal(await code('Nonsense', {}), -32601);
+  for (const method of ['CheckPerformTransaction', 'CreateTransaction']) {
+    assert.equal(await code(method, { ...order, amount: 1, id: 'bad', time: now }), -31001);
+    const unknown = await rpc(method, { ...order, account: { payment: '999999' }, id: 'bad', time: now });
+    assert.deepEqual([unknown.error!.code, unknown.error!.data], [-31050, 'payment']);
+    assert.ok(unknown.error!.message.ru);
+  }
+  assert.deepEqual(await rpc('CheckPerformTransaction', order), { id: 7, result: { allow: true } });
+  const created = await rpc('CreateTransaction', { ...order, id: 't1', time: now });
+  assert.deepEqual([created.result.state, created.result.transaction], [1, one.payment]);
+  assert.deepEqual(await rpc('CreateTransaction', { ...order, id: 't1', time: now }), created, 'asked again, same answer');
+  assert.equal(await code('CreateTransaction', { ...order, id: 't2', time: now }), -31008, 'one at a time');
+  const cancelled = await rpc('CancelTransaction', { id: 't1', reason: 3 });
+  assert.equal(cancelled.result.state, -1);
+  assert.deepEqual((await rpc('CheckTransaction', { id: 't1' })).result, {
+    create_time: created.result.create_time, perform_time: 0, cancel_time: cancelled.result.cancel_time,
+    transaction: one.payment, state: -1, reason: 3,
+  });
+  assert.equal(await code('PerformTransaction', { id: 't1' }), -31008);
+  assert.equal((await state(one.id)).status, 'AWAITING_PAYMENT', 'the player may try again');
+
+  // Scenario 2: the same link, another card
+  await rpc('CreateTransaction', { ...order, id: 't3', time: now });
+  const both = await Promise.all([1, 2].map(() => rpc('PerformTransaction', { id: 't3' })));
+  assert.equal(both[0]!.result.state, 2);
+  assert.deepEqual(both[0], both[1], 'twice at once, paid once');
+  assert.deepEqual([(await state(one.id)).status, (await state(one.id)).paidAmount], ['CONFIRMED', 30_000]);
+  assert.equal(await code('CheckPerformTransaction', order), -31051);
+  assert.equal(await code('PerformTransaction', { id: 'never seen' }), -31003);
+
+  // Bob's cashbox does not know Ann's payments, whatever it says about them
+  const asBob = { key: 'bob-key', to: addresses[1]! };
+  const two = await book('10:00');
+  const second = { amount: two.amount, account: { payment: two.payment } };
+  await rpc('CreateTransaction', { ...second, id: 't4', time: now + 1 });
+  assert.equal(await code('CheckPerformTransaction', second, asBob), -31050);
+  assert.equal(await code('CreateTransaction', { ...second, id: 't5', time: now }, asBob), -31050);
+  for (const method of ['PerformTransaction', 'CancelTransaction', 'CheckTransaction']) {
+    assert.equal(await code(method, { id: 't4' }, asBob), -31003);
+  }
+  const period = { from: now, to: now + 10 };
+  assert.deepEqual((await rpc('GetStatement', period, asBob)).result.transactions, []);
+  const statement = (await rpc('GetStatement', period)).result.transactions as { id: string; state: number; amount: number }[];
+  assert.deepEqual(statement.map((x) => [x.id, x.state, x.amount]), [['t1', -1, 3_000_000], ['t3', 2, 3_000_000], ['t4', 1, 3_000_000]]);
+  assert.equal((await state(two.id)).status, 'AWAITING_PAYMENT');
+
+  // The player went back and asks for the page again: a fresh number, because the old one is busy
+  const again = await call('POST', `/bookings/${two.id}/pay`, {}, player.token, shop);
+  assert.ok(!Buffer.from(new URL(again.body.payment.url).pathname.slice(1), 'base64').toString().includes(`ac.payment=${two.payment};`));
+  // Too late: refused before any money is taken
+  await app.prisma.booking.update({ where: { id: two.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+  assert.equal(await code('PerformTransaction', { id: 't4' }), -31008);
+  assert.equal(await app.prisma.payment.count({ where: { bookingId: two.id, status: 'PAID' } }), 0);
+
+  // Cancelled in time: Ann has to give the money back in her cabinet
+  await call('POST', `/bookings/${one.id}/cancel`, {}, player.token, shop);
+  assert.deepEqual([(await state(one.id)).refundedAmount, (await state(one.id)).refundPending], [30_000, true]);
+  assert.equal(await sendRefunds(app.prisma, own, shop.context.payments, app.log), 0);
+  const due = (await call('GET', '/owner/refunds', undefined, ann, shop)).body.refunds;
+  assert.deepEqual([due.length, due[0].amount, due[0].customer.phone], [1, 30_000, player.phone]);
+  assert.deepEqual((await call('GET', '/owner/refunds', undefined, bob, shop)).body.refunds, []);
+  assert.equal((await call('POST', `/owner/refunds/${due[0].id}/done`, {}, bob, shop)).status, 404);
+  // She does, and Payme tells us
+  assert.equal((await rpc('CancelTransaction', { id: 't3', reason: 5 })).result.state, -2);
+  assert.deepEqual(await rpc('CancelTransaction', { id: 't3', reason: 5 }), await rpc('CancelTransaction', { id: 't3', reason: 5 }));
+  assert.equal((await state(one.id)).refundPending, false);
+  assert.deepEqual((await call('GET', '/owner/refunds', undefined, ann, shop)).body.refunds, []);
+
+  // Or she gives the money back some other way and says so
+  const three = await book('12:00');
+  await rpc('CreateTransaction', { amount: three.amount, account: { payment: three.payment }, id: 't6', time: now });
+  await rpc('PerformTransaction', { id: 't6' });
+  await call('POST', `/bookings/${three.id}/cancel`, {}, ann, shop);
+  const last = (await call('GET', '/owner/refunds', undefined, ann, shop)).body.refunds[0];
+  assert.equal((await call('POST', `/owner/refunds/${last.id}/done`, {}, ann, shop)).status, 200);
+  assert.equal((await state(three.id)).refundPending, false);
+
+  // Payme gives up after twelve hours, and so do we
+  const four = await book('14:00');
+  await rpc('CreateTransaction', { amount: four.amount, account: { payment: four.payment }, id: 't7', time: Date.now() - 43_190_000 });
+  const row = await app.prisma.payment.findUniqueOrThrow({ where: { id: Number(four.payment) } });
+  const [tx] = (row.data as { transactions: { time: number }[] }).transactions;
+  await app.prisma.payment.update({ where: { id: row.id }, data: { data: { transactions: [{ ...tx, time: tx!.time - 20_000 }] } } });
+  assert.equal(await code('PerformTransaction', { id: 't7' }), -31008);
+  assert.deepEqual([(await rpc('CheckTransaction', { id: 't7' })).result.state, (await rpc('CheckTransaction', { id: 't7' })).result.reason], [-1, 4]);
 });
 
 test('another country: cents, summer time and no country code', async (t) => {

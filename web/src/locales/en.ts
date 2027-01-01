@@ -46,6 +46,12 @@ const text = {
   testPayTitle: 'Test payment', testPayText: 'This page stands in for a real payment service. No money moves.', testDecline: 'Decline', declined: 'The payment did not go through. Your time is still held, you can try again.',
   fromPrice: 'from {sum}', mapCenter: 'Map centre', every: 'Repeat', once: 'Once', weeklyUntil: 'Every week until {date}', weekly: 'Every week', takenDays: 'Not free on: {dates}.', bookOthers: 'Book the other days',
   cancelFollowing: 'Cancel this and all later ones', prices: 'Prices by time', pricesHint: 'For example evenings and weekends. All other hours cost the usual price.', addPrice: 'Add a price', remove: 'Remove', fromTime: 'From', toTime: 'Until', daysLabel: 'Days',
+  payments: 'Payments', payAccount: 'Your payment account', payConnect: 'Connect', payConnected: 'Account connected',
+  payConnectText: 'Connect your own account at the payment service, and players can pay you online. The money goes straight to you. Until then they pay at the venue.', payConnectedText: 'Players can pay you online. The money goes straight to your account.', payConnectedOn: 'Connected on', payReplace: 'Change account',
+  payReplaceText: 'New bookings are paid to the new account. Money for games already paid is returned from the old one.', payDisconnect: 'Disconnect', payDisconnectText: 'New bookings will be paid at the venue. We keep the key until the games already paid are over, in case money has to go back, and then erase it.', keyHidden: 'Saved and hidden',
+  keyHint: 'We encrypt it and never show it again.', yourPassword: 'Your password on this site', yourPasswordHint: 'So that nobody else can send your money elsewhere.', notifyAddress: 'Address for notifications',
+  copy: 'Copy', copied: 'Copied', toRefund: 'Give back to players', toRefundText: 'These bookings were cancelled in time. Return the money at your payment service.',
+  refundDone: 'Returned', refundDue: '{sum} will be returned',
   loading: 'Loading…', retry: 'Try again', wrongRole: 'This page is for another kind of account.', notFound: 'Page not found',
   days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
   errors: {
@@ -53,6 +59,7 @@ const text = {
     UNAUTHORIZED: 'Wrong phone or password.', FORBIDDEN: 'No access.', NOT_FOUND: 'Not found. It may have been removed.', CONFLICT: 'Already done or already exists.', BAD_REQUEST: 'That is not possible.', RATE_LIMIT: 'Too many attempts. Wait a minute.',
     SLOT_TAKEN: 'Someone just took this time. Pick another.', SLOT_OUTSIDE_SCHEDULE: 'The venue is closed at this time.', SLOT_BLACKOUT: 'The venue is closed at this time.', BOOKING_TOO_SOON: 'That starts too soon. Pick a later time.', BOOKING_TOO_FAR: 'That is too far ahead.', BOOKING_TOO_LONG: 'Too long for this field.', BOOKING_LIMIT: 'You have the most active bookings allowed. Cancel one to add another.', PHONE_NOT_VERIFIED: 'Confirm your phone first.', CANCEL_NOT_ALLOWED: 'This booking can no longer be cancelled.',
     PAYMENT_UNAVAILABLE: 'The payment service does not answer. Try again, or pay at the venue.', SERIES_CONFLICT: 'Some of these days are not free.',
+    PASSWORD_WRONG: 'The password is wrong.', PAYMENT_ACCOUNT_REFUSED: 'The payment service does not accept this. Check what you typed.',
     CODE_INVALID: 'The code is wrong or has expired.', CODE_COOLDOWN: 'You can ask for a new code in a minute.', CODE_LIMIT: 'No more codes today. Try tomorrow.', SMS_FAILED: 'The SMS was not sent. Try again.', REGISTERED: 'This number is registered. Sign in.',
   },
 };

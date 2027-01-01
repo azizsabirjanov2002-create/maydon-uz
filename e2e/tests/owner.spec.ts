@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { bookOnline, look, newPhone, register, tomorrow } from './helpers.ts';
+import { bookOnline, look, newPhone, PASSWORD, register, tomorrow } from './helpers.ts';
 
 test('an owner adds a venue, a moderator approves it, and the day fills up', async ({ page, browser }, info) => {
   const venue = info.project.name === 'phone' ? 'Chorsu Arena' : 'Dilshod Sport';
@@ -59,7 +59,49 @@ test('an owner adds a venue, a moderator approves it, and the day fills up', asy
   // A player can find it now
   await admin.goto(`/?date=${tomorrow()}`);
   await expect(admin.getByRole('heading', { name: venue })).toBeVisible();
+  await admin.getByRole('link', { name: venue }).first().click();
+  await admin.waitForURL(/\/venue\//);
+  await expect(admin.getByRole('heading', { name: venue })).toBeVisible();
+
+  // Until the owner connects an account, players pay at the venue. Then online, straight to the owner
+  const venueId = /venue\/(\d+)/.exec(admin.url())![1];
+  const paysOnline = async () => {
+    const res = await page.request.get(`http://127.0.0.1:3000/api/v1/venues/${venueId}`);
+    return ((await res.json()) as { venue: { paysOnline: boolean } }).venue.paysOnline;
+  };
+  expect(await paysOnline()).toBe(false);
   await other.close();
+  await page.getByRole('link', { name: 'Payments' }).filter({ visible: true }).click();
+  await expect(page.getByRole('heading', { name: 'Payments' })).toBeVisible();
+  await look(page, info, 'owner-payments');
+  await page.getByLabel('Shop number').fill('arena-1');
+  await page.getByLabel('Secret key').fill('my-secret-key');
+  await page.getByLabel('Your password on this site').fill('not my password');
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await expect(page.getByText('The password is wrong.')).toBeVisible();
+  await page.getByLabel('Your password on this site').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await expect(page.getByRole('heading', { name: 'Account connected' })).toBeVisible();
+  await expect(page.getByLabel('Address for notifications')).toHaveValue(/\/api\/v1\/payments\/webhook\/[0-9a-f]{48}$/);
+  expect(await page.content()).not.toContain('my-secret-key');
+  // Money that only the seller can give back, as with Payme. The test service does it by itself, so this answer is made up
+  await page.route('**/owner/refunds', (route) =>
+    route.fulfill({
+      headers: { 'access-control-allow-origin': '*' },
+      json: { refunds: [{ id: 1, amount: 75_000, date: tomorrow(), startTime: '18:00', venue, field: 'Pitch 1', customer: { fullName: 'Aziza Karimova', phone: '+998901234567' } }] },
+    }),
+  );
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Give back to players' })).toBeVisible();
+  await look(page, info, 'owner-payments-connected');
+  await page.unroute('**/owner/refunds');
+  expect(await paysOnline()).toBe(true);
+  await page.getByRole('button', { name: 'Disconnect' }).click();
+  await look(page, info, 'owner-payments-disconnect');
+  await page.getByRole('dialog').getByLabel('Your password on this site').fill(PASSWORD);
+  await page.getByRole('dialog').getByRole('button', { name: 'Disconnect' }).click();
+  await expect(page.getByRole('heading', { name: 'Connect', exact: true })).toBeVisible();
+  expect(await paysOnline()).toBe(false);
 
   await bookOnline(page, venue, 'Pitch 1', '16:00', 'Aziza Karimova');
 

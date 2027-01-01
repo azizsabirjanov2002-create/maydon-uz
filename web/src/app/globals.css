@@ -62,8 +62,20 @@
   .card {
     @apply rounded-card border border-line bg-white;
   }
+  /* As wide as on any phone, and clear of the notch when it lies on its side */
+  .side-space {
+    padding-left: max(1rem, env(safe-area-inset-left));
+    padding-right: max(1rem, env(safe-area-inset-right));
+  }
   .no-bar {
     scrollbar-width: none;
+  }
+}
+
+/* While somebody types, the keyboard leaves little room. The form gets all of it. */
+@media (max-height: 30rem) {
+  body:has(:is(input:not([type='checkbox'], [type='radio']), textarea):focus) .bottom-bar {
+    display: none;
   }
 }
 

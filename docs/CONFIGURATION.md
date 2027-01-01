@@ -54,8 +54,11 @@ One installation serves one time zone and one currency.
 | Setting | Default | |
 | --- | --- | --- |
 | `SMS_PROVIDER` | `console` | `webhook` sends for real, see [SMS.md](SMS.md) |
-| `PAYMENTS` | `off` | `test`, or the path of your provider, see [PAYMENTS.md](PAYMENTS.md) |
-| `PAYMENT_REQUIRED` | `false` | `true` takes away the choice to pay at the venue |
+| `PAYMENTS` | `off` | `test`, `payme`, or the path of your provider, see [PAYMENTS.md](PAYMENTS.md) |
+| `PAYMENT_ACCOUNTS` | `shared` | `owners`: every owner is paid on an account of their own |
+| `ENCRYPTION_KEY` | required with `owners` | 32 characters or more. Locks the keys of the owners. Keep a copy of it |
+| `PAYME_CHECKOUT_URL` | the real one | Only for the sandbox of Payme |
+| `PAYMENT_REQUIRED` | `false` | `true` takes away the choice to pay at the venue, where the venue can be paid online |
 | `DEPOSIT_PERCENT` | `100` | How much of the price is paid online |
 | `PAYMENT_HOLD_MINUTES` | `15` | How long an unpaid booking keeps its time |
 
@@ -66,6 +69,7 @@ One installation serves one time zone and one currency.
 | `DATABASE_URL` | required | PostgreSQL 13 or newer. Docker sets it for you |
 | `JWT_SECRET` | required | 32 characters or more. Changing it signs everybody out |
 | `PUBLIC_URL` | `http://localhost:3001` | Address of the web app, as people type it |
+| `API_URL` | `PUBLIC_URL` with `/api/v1` | Address of the API, if payment services reach it elsewhere |
 | `CORS_ORIGINS` | `PUBLIC_URL` | More addresses that may call the API, separated by commas |
 | `TRUST_PROXY` | `false` | `true` only behind a proxy you control. Docker sets it for you |
 | `AUTH_RATE_LIMIT_PER_MINUTE` | `10` | Sign-ins and code requests per IP address |

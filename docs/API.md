@@ -55,6 +55,9 @@ An error has a stable code to act on, and a message for developers:
 | `PUT /owner/fields/:id/prices` | Other prices for some hours: `rules` with `days`, `from`, `to`, `pricePerHour` |
 | `GET`, `POST /owner/fields/:id/blackouts`, `DELETE /owner/blackouts/:id` | Close a field for a while |
 | `GET /owner/bookings` | Bookings, by `date` |
+| `GET`, `PUT /owner/payment-account` | The owner's account for online payments, with `PAYMENT_ACCOUNTS=owners`: `values` and the owner's `password`. Secret values are never returned |
+| `POST /owner/payment-account/disconnect` | Back to paying at the venue: `password` |
+| `GET /owner/refunds`, `POST /owner/refunds/:id/done` | Money the owner has to give back by hand |
 | `POST /owner/bookings` | Write in a guest: `guestName`, `guestPhone`. `weeks` repeats it weekly. If some weeks are taken, the answer is `SERIES_CONFLICT` with the `dates`, and `skipTaken: true` books the others |
 | `POST /owner/bookings/:id/no-show` | The guest did not come |
 | `GET /owner/dashboard` | Totals |
@@ -72,4 +75,5 @@ An error has a stable code to act on, and a message for developers:
 
 | | |
 | --- | --- |
-| `POST /payments/webhook` | Notifications, see [PAYMENTS.md](PAYMENTS.md) |
+| `POST /payments/webhook` | Notifications for the one shared account, see [PAYMENTS.md](PAYMENTS.md) |
+| `POST /payments/webhook/:token` | Notifications for the account of one owner |
